@@ -30,7 +30,7 @@ Work top to bottom. Each milestone ends with something that runs. Tick a box onl
   `POST /ap-invoices` with line items: reference resolution, retainage validation, `withIdempotency`, `externalId`, read-back response.
   Done when: e2e test sends the same create twice (same `Idempotency-Key`) and exactly one bill exists; a missing vendor returns 422 naming it; a retainage line on the wrong account returns 422.
 
-- [ ] **8. Vendor writes**
+- [x] **8. Vendor writes**
   `POST /vendors`, `PUT /vendors/{id}`, `PATCH /vendors` bulk write with per-record results.
   Done when: the bulk example from Agave's collection (two good creates, one failing create, updates) returns per-record results and the good records exist.
 

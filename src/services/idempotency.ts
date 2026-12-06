@@ -1,7 +1,6 @@
 import type { RequestContext } from '../context.js';
 import { sha256Hex, stableJsonHash } from '../lib/hash.js';
-import { ApiError, fromNetSuiteError } from '../middleware/errors.js';
-import { NetSuiteError } from '../netsuite/errors.js';
+import { ApiError, toApiError } from '../middleware/errors.js';
 import type { IdempotencyStore, IdempotentResult } from '../store/idempotency.js';
 
 export const IDEMPOTENCY_TTL_SECONDS = 24 * 60 * 60;
@@ -59,8 +58,8 @@ export async function withIdempotency(
     return { result, replayed: false };
   } catch (err) {
     // Code and message only: never NetSuite record data.
-    const api = err instanceof ApiError ? err : err instanceof NetSuiteError ? fromNetSuiteError(err) : null;
-    const error = api ? { code: api.code, message: api.message } : { code: 'internal_error', message: 'Create failed' };
+    const api = toApiError(err);
+    const error = { code: api.code, message: api.message };
     await deps.store.fail(pk, error);
     throw err;
   }

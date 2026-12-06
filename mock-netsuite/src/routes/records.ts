@@ -2,7 +2,7 @@ import type { Context, Hono } from 'hono';
 import type { Database } from '../db.js';
 import { nsError } from '../errors.js';
 import { zoneToUtc } from '../../../src/lib/time.js';
-import { idByExternalId, MockRecordError, MOCK_TIME_ZONE, writeVendorBill } from '../record-writers.js';
+import { idByExternalId, MockRecordError, MOCK_TIME_ZONE, writeVendor, writeVendorBill } from '../record-writers.js';
 
 export const RECORD_PATH = '/services/rest/record/v1';
 
@@ -28,7 +28,7 @@ function ref(c: Context, type: string, id: unknown, refName?: unknown): Record<s
   return compact({ links: selfLink(c, type, String(id)), id: String(id), refName: str(refName) });
 }
 
-function getVendor(c: Context, db: Database, id: number): Record<string, unknown> | null {
+function getVendor(c: Context, db: Database, id: number, expand: boolean): Record<string, unknown> | null {
   const v = db.prepare('SELECT * FROM ns_vendor WHERE id = ?').get(id) as Row | undefined;
   if (!v) return null;
   return compact({
@@ -47,9 +47,22 @@ function getVendor(c: Context, db: Database, id: number): Record<string, unknown
     taxIdNum: str(v.taxidnum),
     isInactive: nsBool(v.isinactive),
     subsidiary: ref(c, 'subsidiary', v.subsidiary),
+    addressBook: addressBook(c, db, id, v.defaultbillingaddress, expand),
     dateCreated: isoDateTime(v.datecreated),
     lastModifiedDate: isoDateTime(v.lastmodifieddate),
   });
+}
+
+function addressBook(c: Context, db: Database, vendorId: number, nkey: unknown, expand: boolean): Record<string, unknown> {
+  const link = [{ rel: 'self', href: `${new URL(c.req.url).origin}${RECORD_PATH}/vendor/${vendorId}/addressBook` }];
+  if (!expand) return { links: link };
+  const a = nkey === null || nkey === undefined ? undefined : (db.prepare('SELECT * FROM ns_entityaddress WHERE nkey = ?').get(nkey as number) as Row | undefined);
+  const items = a === undefined ? [] : [{
+    id: Number(a.nkey), defaultBilling: true, defaultShipping: false,
+    addressBookAddress: compact({ addressee: str(a.addressee), addr1: str(a.addr1), addr2: str(a.addr2), city: str(a.city), state: str(a.state),
+      zip: str(a.zip), country: a.country === null ? undefined : { id: String(a.country) } }),
+  }];
+  return { links: link, items, totalResults: items.length };
 }
 
 function getVendorBill(c: Context, db: Database, id: number, expand: boolean): Record<string, unknown> | null {
@@ -97,12 +110,16 @@ function getVendorBill(c: Context, db: Database, id: number, expand: boolean): R
 }
 
 const READERS: Record<string, (c: Context, db: Database, id: number, expand: boolean) => Record<string, unknown> | null> = {
-  vendor: (c, db, id) => getVendor(c, db, id),
+  vendor: getVendor,
   vendorBill: getVendorBill,
 };
 
 const WRITERS: Record<string, (db: Database, body: Record<string, unknown>, now: number) => { id: number }> = {
   vendorBill: writeVendorBill,
+  vendor: (db, body, now) => writeVendor(db, body, now),
+};
+const UPDATERS: Record<string, (db: Database, body: Record<string, unknown>, now: number, id: number) => { id: number }> = {
+  vendor: writeVendor,
 };
 
 export function registerRecordRoutes(app: Hono, db: Database, now: () => number = Date.now): void {
@@ -119,7 +136,7 @@ export function registerRecordRoutes(app: Hono, db: Database, now: () => number 
     return c.json(record);
   });
 
-  // Creates answer 204 + Location like NetSuite. Vendor create/patch arrive in milestone 8.
+  // Creates answer 204 + Location like NetSuite; patches answer 204.
   app.post(`${RECORD_PATH}/:type`, async (c) => {
     const type = c.req.param('type');
     const writer = WRITERS[type];
@@ -139,6 +156,24 @@ export function registerRecordRoutes(app: Hono, db: Database, now: () => number 
       throw err;
     }
   });
-  app.patch(`${RECORD_PATH}/:type/:id`, (c) =>
-    nsError(c, 400, 'INVALID_PARAMETER', 'Record updates are not supported by the mock yet (milestone 8).'));
+  app.patch(`${RECORD_PATH}/:type/:id`, async (c) => {
+    const type = c.req.param('type');
+    const updater = UPDATERS[type];
+    if (!updater) return nsError(c, 400, 'INVALID_PARAMETER', `Record type '${type}' does not exist or is not supported for update.`);
+    const rawId = c.req.param('id');
+    if (!/^\d+$/.test(rawId)) return nsError(c, 404, 'NONEXISTENT_ID', 'The record instance does not exist. Provide a valid record instance ID.');
+    let body: Record<string, unknown>;
+    try {
+      body = (await c.req.json()) as Record<string, unknown>;
+    } catch {
+      return nsError(c, 400, 'INVALID_CONTENT', 'The request body is not valid JSON.');
+    }
+    try {
+      updater(db, body, now(), Number(rawId));
+      return c.body(null, 204);
+    } catch (err) {
+      if (err instanceof MockRecordError) return nsError(c, err.status, err.code, err.detail, err.path);
+      throw err;
+    }
+  });
 }

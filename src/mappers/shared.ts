@@ -112,3 +112,15 @@ export function codeNames(names: Record<string, string>): {
     },
   };
 }
+
+/** REST datetimes are ISO with an offset; a bare 'YYYY-MM-DD HH:MM:SS' is account-zone time. */
+export function restDateTime(v: unknown, ctx: MapContext): string | null {
+  const s = typeof v === 'string' ? nullIfEmpty(v) : null;
+  if (s === null) return null;
+  if (/[zZ]|[+-]\d{2}:?\d{2}$/.test(s)) {
+    const d = new Date(s);
+    return Number.isNaN(d.getTime()) ? null : `${d.toISOString().slice(0, 19)}Z`;
+  }
+  return toUtc(s.replace('T', ' ').slice(0, 19), ctx);
+}
+
