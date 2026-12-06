@@ -26,7 +26,8 @@ const RECORD_PATH = '/services/rest/record/v1';
 export const SUITEQL_MAX_LIMIT = 1000;
 
 const RECORD_TYPE = /^[A-Za-z][A-Za-z0-9_]*$/;
-const RECORD_ID = /^\d+$/;
+/** An internal ID, or `eid:<externalId>` (NetSuite REST addresses records by external ID this way). */
+const RECORD_ID = /^(\d+|eid:[A-Za-z0-9._:-]{1,128})$/;
 
 interface RawSuiteQLResponse {
   items?: Array<Record<string, unknown>>;
@@ -110,6 +111,17 @@ export class NetSuiteClient {
     const id = /\/(\d+)\/?$/.exec(location)?.[1];
     if (id === undefined) throw new NetSuiteError(502, 'MISSING_LOCATION', 'NetSuite created a record but sent no usable Location header');
     return { id };
+  }
+
+  /** The record with this externalId, or null. REST reads are consistent at once (SuiteQL may lag). */
+  async findByExternalId(type: string, externalId: string): Promise<{ id: string } | null> {
+    try {
+      const record = await this.getRecord<{ id?: unknown }>(type, `eid:${externalId}`);
+      return { id: String(record.id) };
+    } catch (err) {
+      if (err instanceof NetSuiteError && err.status === 404) return null;
+      throw err;
+    }
   }
 
   async updateRecord(type: string, id: string, body: Record<string, unknown>): Promise<void> {

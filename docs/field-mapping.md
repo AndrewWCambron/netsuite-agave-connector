@@ -146,6 +146,15 @@ See `design-decisions.md`.
 | `cost_code_id`, `cost_type_id` | segment columns | Cost code per design: segment column; the line's item if it is a cost-code item of the line's job; `projecttask` **(verify)**. Cost type: cost type segment column |
 | `contract.line_item_id` | `createdfrom` line | **(verify)** |
 
+**Writes (`POST /ap-invoices`):**
+- Line type: `item_id` (or, with `other_charge_item`, `cost_code_id`) → item sublist; otherwise expense sublist. A sent `type` must match.
+- Expense account: `ledger_account_id` (or `account_id`), else `settings.costTypeAccounts[<cost type code>]`, else `settings.defaultJobCostAccountId`.
+- Cost code: `custom_segment` → `<costCodeSegmentId>: {id}`; `other_charge_item` → the line's `item`; `project_task` → `projectTask: {id}` **(verify)**. Cost type → `<costTypeSegmentId>: {id}`.
+- `status` → `isBillable`; `description` → item `description` / expense `memo`; `quantity`, `unit_cost` → `quantity`, `rate`.
+- Header: `vendor_id` → `entity`, `number` → `tranId`, `issue_date` → `tranDate`, `due_date` → `dueDate`, `description` → `memo`, `subsidiary` from settings, `externalId = agave-<idempotency key>` (`source_data` can't override it).
+- Not in v1 (422 `unsupported_field`): `contract` on header or lines, `type: "Vendor Credit"`.
+- The response lists item lines first, then expense lines.
+
 **Retainage:** an `AccountBasedExpenseLineDetail` line with `ledger_account_id` = Retainage Payable and a negative `amount`. Release: a later bill with a positive line on the same account. Edge cases: bill with retainage, bill without, retainage on the wrong account (422), totals that don't add up (422).
 
 ## AP payments (`transaction WHERE type = 'VendPymt'`)

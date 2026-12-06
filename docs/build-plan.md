@@ -26,7 +26,7 @@ Work top to bottom. Each milestone ends with something that runs. Tick a box onl
   `GET /ap-invoices`, `/ap-invoices/{id}`, `/ap-invoices/{id}/line-items`, `/ap-invoices/{id}/line-items/{lineId}`. Item and expense lines, cost codes on lines, retainage lines.
   Done when: a seeded bill with retainage returns its negative retainage line on the Retainage Payable account and header totals that match.
 
-- [ ] **7. AP invoices: write**
+- [x] **7. AP invoices: write**
   `POST /ap-invoices` with line items: reference resolution, retainage validation, `withIdempotency`, `externalId`, read-back response.
   Done when: e2e test sends the same create twice (same `Idempotency-Key`) and exactly one bill exists; a missing vendor returns 422 naming it; a retainage line on the wrong account returns 422.
 

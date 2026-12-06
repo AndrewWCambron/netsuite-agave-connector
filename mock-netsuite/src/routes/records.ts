@@ -1,6 +1,8 @@
 import type { Context, Hono } from 'hono';
 import type { Database } from '../db.js';
 import { nsError } from '../errors.js';
+import { zoneToUtc } from '../../../src/lib/time.js';
+import { idByExternalId, MockRecordError, MOCK_TIME_ZONE, writeVendorBill } from '../record-writers.js';
 
 export const RECORD_PATH = '/services/rest/record/v1';
 
@@ -9,6 +11,8 @@ type Row = Record<string, unknown>;
 const nsBool = (v: unknown): boolean => v === 'T';
 const num = (v: unknown): number | undefined => (v === null || v === undefined ? undefined : Number(v));
 const str = (v: unknown): string | undefined => (v === null || v === undefined ? undefined : String(v));
+/** REST datetimes are ISO with an offset; the tables hold account-zone text. */
+const isoDateTime = (v: unknown): string | undefined => (v === null || v === undefined ? undefined : zoneToUtc(String(v), MOCK_TIME_ZONE));
 
 /** Drops undefined values, as NetSuite omits empty fields from REST records. */
 function compact(obj: Record<string, unknown>): Record<string, unknown> {
@@ -43,8 +47,8 @@ function getVendor(c: Context, db: Database, id: number): Record<string, unknown
     taxIdNum: str(v.taxidnum),
     isInactive: nsBool(v.isinactive),
     subsidiary: ref(c, 'subsidiary', v.subsidiary),
-    dateCreated: str(v.datecreated),
-    lastModifiedDate: str(v.lastmodifieddate),
+    dateCreated: isoDateTime(v.datecreated),
+    lastModifiedDate: isoDateTime(v.lastmodifieddate),
   });
 }
 
@@ -69,6 +73,7 @@ function getVendorBill(c: Context, db: Database, id: number, expand: boolean): R
     isBillable: nsBool(r.isbillable),
     cseg_cost_code: ref(c, 'customrecord_cseg_cost_code', r.cseg_cost_code),
     cseg_cost_type: ref(c, 'customrecord_cseg_cost_type', r.cseg_cost_type),
+    projectTask: ref(c, 'projectTask', r.projecttask),
   });
 
   return compact({
@@ -82,8 +87,8 @@ function getVendorBill(c: Context, db: Database, id: number, expand: boolean): R
     memo: str(t.memo),
     total: num(t.foreigntotal),
     status: t.status === null ? undefined : { id: str(t.status), refName: str(t.status) },
-    createdDate: str(t.createddate),
-    lastModifiedDate: str(t.lastmodifieddate),
+    createdDate: isoDateTime(t.createddate),
+    lastModifiedDate: isoDateTime(t.lastmodifieddate),
     item: sublist('item', lines.filter((l) => l.item !== null), (r) =>
       compact({ ...common(r), item: ref(c, 'item', r.item), description: str(r.memo), quantity: num(r.quantity), rate: num(r.rate), amount: -Number(r.netamount) })),
     expense: sublist('expense', lines.filter((l) => l.item === null), (r) =>
@@ -96,22 +101,44 @@ const READERS: Record<string, (c: Context, db: Database, id: number, expand: boo
   vendorBill: getVendorBill,
 };
 
-export function registerRecordRoutes(app: Hono, db: Database): void {
+const WRITERS: Record<string, (db: Database, body: Record<string, unknown>, now: number) => { id: number }> = {
+  vendorBill: writeVendorBill,
+};
+
+export function registerRecordRoutes(app: Hono, db: Database, now: () => number = Date.now): void {
   app.get(`${RECORD_PATH}/:type/:id`, (c) => {
     const type = c.req.param('type');
     const reader = READERS[type];
     if (!reader) return nsError(c, 400, 'INVALID_PARAMETER', `Record type '${type}' does not exist or is not supported.`);
     const rawId = c.req.param('id');
-    const record = /^\d+$/.test(rawId) ? reader(c, db, Number(rawId), c.req.query('expandSubResources') === 'true') : null;
+    const id = rawId.startsWith('eid:') ? idByExternalId(db, type, rawId.slice(4)) : /^\d+$/.test(rawId) ? Number(rawId) : null;
+    const record = id === null ? null : reader(c, db, id, c.req.query('expandSubResources') === 'true');
     if (!record) {
       return nsError(c, 404, 'NONEXISTENT_ID', 'The record instance does not exist. Provide a valid record instance ID.');
     }
     return c.json(record);
   });
 
-  // Writes arrive in milestone 7 (record-writers.ts). Until then, answer like NetSuite rejecting the call.
-  const notYet = (c: Context): Response =>
-    nsError(c, 400, 'INVALID_PARAMETER', 'Record writes are not supported by the mock yet (milestone 7).');
-  app.post(`${RECORD_PATH}/:type`, notYet);
-  app.patch(`${RECORD_PATH}/:type/:id`, notYet);
+  // Creates answer 204 + Location like NetSuite. Vendor create/patch arrive in milestone 8.
+  app.post(`${RECORD_PATH}/:type`, async (c) => {
+    const type = c.req.param('type');
+    const writer = WRITERS[type];
+    if (!writer) return nsError(c, 400, 'INVALID_PARAMETER', `Record type '${type}' does not exist or is not supported for create.`);
+    let body: Record<string, unknown>;
+    try {
+      body = (await c.req.json()) as Record<string, unknown>;
+    } catch {
+      return nsError(c, 400, 'INVALID_CONTENT', 'The request body is not valid JSON.');
+    }
+    try {
+      const { id } = writer(db, body, now());
+      c.header('Location', `${new URL(c.req.url).origin}${RECORD_PATH}/${type}/${id}`);
+      return c.body(null, 204);
+    } catch (err) {
+      if (err instanceof MockRecordError) return nsError(c, err.status, err.code, err.detail, err.path);
+      throw err;
+    }
+  });
+  app.patch(`${RECORD_PATH}/:type/:id`, (c) =>
+    nsError(c, 400, 'INVALID_PARAMETER', 'Record updates are not supported by the mock yet (milestone 8).'));
 }

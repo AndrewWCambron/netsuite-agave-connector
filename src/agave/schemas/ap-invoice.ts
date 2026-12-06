@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { BaseRecord, Decimal, IsoDate, Money } from './common.js';
+import { AgaveRawId, BaseRecord, Decimal, IsoDate, Money } from './common.js';
 
 export const AP_INVOICE_LINE_TYPES = ['ItemBasedExpenseLineDetail', 'AccountBasedExpenseLineDetail'] as const;
 
@@ -42,3 +42,46 @@ export const ApInvoice = BaseRecord.extend({
   line_items: z.array(ApInvoiceLineItem),
 });
 export type ApInvoice = z.infer<typeof ApInvoice>;
+
+/** Agave's collection sends numbers in some places ("amount": 100) and strings in others. */
+const numberText = (schema: z.ZodType<string>) => z.preprocess((v) => (typeof v === 'number' && Number.isFinite(v) ? String(v) : v), schema);
+const SourceData = z.record(z.string(), z.unknown());
+
+export const MAX_LINES = 500;
+
+export const ApInvoiceLineItemCreate = z.object({
+  /** Optional; inferred from item_id (or a cost-code item) vs an account. Must match when sent. */
+  type: z.enum(AP_INVOICE_LINE_TYPES).optional(),
+  amount: numberText(Money),
+  description: z.string().max(4000).nullish(),
+  quantity: numberText(Decimal).nullish(),
+  unit_cost: numberText(Decimal).nullish(),
+  item_id: AgaveRawId.nullish(),
+  ledger_account_id: AgaveRawId.nullish(),
+  /** Alias of ledger_account_id seen in Agave's collection. */
+  account_id: AgaveRawId.nullish(),
+  customer_id: AgaveRawId.nullish(),
+  cost_code_id: AgaveRawId.nullish(),
+  cost_type_id: AgaveRawId.nullish(),
+  status: z.enum(['Billable', 'NotBillable']).nullish(),
+  /** Subcontract / PO links are after v1: any non-null value is rejected with 422. */
+  contract: z.unknown().optional(),
+  source_data: SourceData.optional(),
+});
+export type ApInvoiceLineItemCreate = z.infer<typeof ApInvoiceLineItemCreate>;
+
+export const ApInvoiceCreate = z.object({
+  vendor_id: AgaveRawId,
+  /** Anything but "Vendor Credit" creates a vendor bill (the collection sends "Voucher"). */
+  type: z.string().max(64).nullish(),
+  number: z.string().min(1).max(45).nullish(),
+  issue_date: IsoDate.nullish(),
+  due_date: IsoDate.nullish(),
+  description: z.string().max(4000).nullish(),
+  /** When sent, must equal the sum of line amounts (retainage included). */
+  total_amount: numberText(Money).nullish(),
+  contract: z.unknown().optional(),
+  line_items: z.array(ApInvoiceLineItemCreate).min(1).max(MAX_LINES),
+  source_data: SourceData.optional(),
+});
+export type ApInvoiceCreate = z.infer<typeof ApInvoiceCreate>;

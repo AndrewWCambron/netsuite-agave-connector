@@ -25,13 +25,14 @@ Caller ──HTTPS──▶ API Gateway ──▶ Connector Lambda ──signed 
 ## Write workflow (e.g. `POST /ap-invoices`)
 
 1. Authenticate and validate as above.
-2. `withIdempotency` claims the key (`Idempotency-Key` header, or a hash of account + body) with a conditional put. Done → return saved result. In progress → 409. Same key, different body → 422.
-3. `resolveReferences` turns every Agave ID in the body into a NetSuite ID (vendor, project, cost code, cost type, item, ledger account). Any missing → 422 naming it.
-4. `validateRetainage` checks retainage lines (negative amount, Retainage Payable account) and that lines sum to the header total.
-5. `mapper.toNetSuite` builds the `vendorBill` body: item lines → item sublist, account lines → expense sublist, job + cost code fields per line, `externalId = agave-<key>`.
-6. `NetSuiteClient.create` → 204 + `Location`; the internal ID is parsed from it.
-7. IDs for the bill and its lines go to IdMap; the idempotency record is marked done with the new IDs (TTL 24 h).
-8. The bill is read back through the read path and returned, so the response equals a later `GET`.
+2. `resolveReferences` turns every Agave ID in the body into a NetSuite ID (vendor, project, cost code, cost type, item, ledger account) and checks each exists with one SuiteQL query per type, through the target's own mapper (so subsidiary and cost code design scoping apply). Any missing → 422 naming it.
+3. `mapper.validate`: retainage (a negative line must be account-based on the Retainage Payable account; retainage can't exceed the bill), `total_amount` = sum of lines, unsupported fields (`contract`, vendor credits). Steps 2-3 run before the key is claimed, so a 422 never uses up an idempotency key and nothing is written.
+4. `withIdempotency` claims the key (`Idempotency-Key` header, or a hash of account + method + path + body) with a conditional put. Done → saved result (header `Idempotent-Replayed: true`). In progress → 409. Same key, different body → 422. Failed, or in progress for over 60 s (the attempt died) → taken over.
+5. On a takeover, `GET …/vendorBill/eid:agave-<key>` first: if an earlier attempt created the bill, use it. REST reads see new records at once; SuiteQL might not.
+6. `mapper.toNetSuite` builds the `vendorBill` body: item lines → item sublist, account lines → expense sublist, job + cost code fields per line, `externalId = agave-<key>`.
+7. `NetSuiteClient.createRecord` → 204 + `Location`; the internal ID is parsed from it. If NetSuite answers `DUP_RCRD` (a retried POST that went through), the bill is found by externalId instead.
+8. The idempotency record is marked done with the bill's IDs (TTL 24 h). A failure marks it failed with only the error code and message.
+9. The bill is read back with `GET …/vendorBill/{id}?expandSubResources=true` and mapped by `mapper.fromRecord`; IDs for the bill and its lines go to IdMap. Lines come back item sublist first, then expense sublist (NetSuite keeps two sublists).
 
 ## Change queries
 

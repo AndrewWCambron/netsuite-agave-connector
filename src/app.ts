@@ -18,16 +18,17 @@ import { registerProjectRoutes } from './routes/projects.js';
 import { registerVendorRoutes } from './routes/vendors.js';
 import type { Account, AccountStore } from './store/accounts.js';
 import type { IdMapStore } from './store/id-map.js';
+import type { IdempotencyStore } from './store/idempotency.js';
 import type { SecretStore } from './store/secrets.js';
 
 export type { AppEnv } from './context.js';
 
-/** `idempotency: IdempotencyStore` is added with writes in milestone 7. */
 export interface Deps {
   config: Config;
   accounts: AccountStore;
   secrets: SecretStore;
   idMap: IdMapStore;
+  idempotency: IdempotencyStore;
   netsuiteFactory: (account: Account, creds: NetSuiteCredentials, deadline: number) => NetSuiteClient;
   logger: Logger;
   now: () => Date;

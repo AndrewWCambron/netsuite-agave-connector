@@ -2,6 +2,13 @@
  * Errors from NetSuite calls. `message` holds only status and code: NetSuite's `detail`
  * can quote record values, so it stays in `detail` and is never logged.
  */
+/** NetSuite's error code when a create repeats an externalId. (verify the code in a real account) */
+export const DUPLICATE_RECORD_CODE = 'DUP_RCRD';
+
+export function isDuplicateRecord(err: unknown): boolean {
+  return err instanceof NetSuiteError && err.status === 400 && err.code === DUPLICATE_RECORD_CODE;
+}
+
 export class NetSuiteError extends Error {
   readonly status: number;
   readonly code: string | null;

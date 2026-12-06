@@ -6,7 +6,8 @@ A Hono app that imitates the parts of NetSuite's REST API the connector uses, so
 
 - `POST /services/rest/query/v1/suiteql` runs the query **for real** against SQLite. Reject requests without `Prefer: transient` (400). Enforce `limit` ≤ 1000. Return `{ links, count, hasMore, items, offset, totalResults }`.
 - `POST /services/rest/record/v1/{type}` returns **204** with `Location: <base>/services/rest/record/v1/{type}/{id}`. Reject a duplicate `externalId` for the same type with 400 and an `o:errorDetails` entry.
-- `GET` and `PATCH /services/rest/record/v1/{type}/{id}` as NetSuite does (404 when missing).
+- `GET` and `PATCH /services/rest/record/v1/{type}/{id}` as NetSuite does (404 when missing). `{id}` may be `eid:<externalId>`. Datetimes in REST records are ISO UTC (`2026-12-06T20:47:04Z`); tables hold account-zone text (`America/Los_Angeles`).
+- Duplicate externalId on create → 400 with `o:errorCode` `DUP_RCRD`. Bad references → 400 `INVALID_KEY_OR_REF` naming the field.
 - Verify the OAuth 1.0a HMAC-SHA256 signature using the credentials in `seed/credentials.json`; 401 if it doesn't match. Reuse the connector's signing code to build the expected signature, but compare independently.
 - Error bodies use NetSuite's format (see `src/netsuite/CLAUDE.md`).
 

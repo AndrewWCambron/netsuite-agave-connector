@@ -68,4 +68,25 @@ export interface ChildLines {
   mapperFor(settings: AccountSettings): LineItemMapper<unknown, unknown>;
 }
 
-/** WritableMapper (M7/M8) is added with its first user. */
+/** A reference in a write body: the raw ID, the mapper of the record it must point to, and its JSON path. */
+export interface ReferenceRequest {
+  field: string;
+  rawId: string;
+  target: Mapper<unknown, unknown>;
+}
+/** A reference that exists in NetSuite (and passes the target mapper's own scoping). */
+export interface ResolvedRef { netsuiteId: string; row: unknown; }
+/** JSON path (e.g. `line_items[2].item_id`) → resolved reference. */
+export type ResolvedRefs = Map<string, ResolvedRef>;
+
+export interface WritableMapper<Row, Agave, Create> extends Mapper<Row, Agave> {
+  /** NetSuite REST record type, e.g. 'vendorBill'. */
+  restRecordType: string;
+  referencesOf(body: Create, settings: AccountSettings): ReferenceRequest[];
+  /** Throws ApiError(422) on business-rule violations; runs after references resolve and before anything is written. */
+  validate?(body: Create, refs: ResolvedRefs, settings: AccountSettings): void;
+  /** REST body without externalId (the service adds it). source_data keys are copied on top (rule 11). */
+  toNetSuite(body: Create, refs: ResolvedRefs, settings: AccountSettings): Record<string, unknown>;
+  /** The response after a write, from the REST record (SuiteQL can lag new records by minutes). */
+  fromRecord(record: Record<string, unknown>, ctx: MapContext, body: Create, refs: ResolvedRefs): Agave;
+}

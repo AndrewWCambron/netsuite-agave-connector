@@ -7,6 +7,7 @@ import { liftGetBody } from './lambda-event.js';
 import { loadConfig } from './config.js';
 import { createLogger } from './lib/logger.js';
 import { dynamoAccountStore } from './store/accounts.js';
+import { dynamoIdempotencyStore } from './store/idempotency.js';
 import { dynamoIdMapStore } from './store/id-map.js';
 import { secretsManagerStore } from './store/secrets.js';
 
@@ -20,6 +21,7 @@ const app = createApp({
   accounts: dynamoAccountStore(doc, config.accountsTable),
   secrets: secretsManagerStore(new SecretsManagerClient({})),
   idMap: dynamoIdMapStore(doc, config.idMapTable),
+  idempotency: dynamoIdempotencyStore(doc, config.idempotencyTable),
   netsuiteFactory: netsuiteFactoryFor(config, logger),
   now: () => new Date(),
 });
