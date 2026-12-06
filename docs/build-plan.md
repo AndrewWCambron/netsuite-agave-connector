@@ -14,7 +14,7 @@ Work top to bottom. Each milestone ends with something that runs. Tick a box onl
   `src/netsuite/`: OAuth 1.0a HMAC-SHA256 signing, `NetSuiteClient` (suiteql paging, get, create, update), `withRetry`, error parsing, `SuiteQLBuilder` with escaping.
   Done when: unit tests cover signing against a known vector, escaping (including injection attempts), retry on 429/5xx and no retry on 400; the client reads vendors from the running mock.
 
-- [ ] **4. Auth, accounts and first reads**
+- [x] **4. Auth, accounts and first reads**
   Auth middleware, Accounts table + Secrets Manager access (local fakes in dev), `scripts/setup-account.ts`, `GET /vendors`, `GET /vendors/{id}`, `GET /projects`, `GET /projects/{id}`. UUIDv5 IDs written to IdMap. `source_data`, filters, `order_by`, paging.
   Done when: e2e tests list and show vendors and projects by Agave ID and by `source_id:`; an unknown filter field returns 400; missing headers return 401.
 

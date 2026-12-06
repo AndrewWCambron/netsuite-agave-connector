@@ -17,11 +17,14 @@
     "test": "vitest run --project unit",
     "test:e2e": "vitest run --project e2e --passWithNoTests",
     "collection": "echo \"collection runner arrives in milestone 10\" && exit 1",
-    "setup-account": "echo \"setup-account arrives in milestone 4\" && exit 1",
+    "setup-account": "tsx scripts/setup-account.ts",
     "deploy": "cdk deploy --all",
     "destroy": "cdk destroy --all"
   },
   "dependencies": {
+    "@aws-sdk/client-dynamodb": "^3.1185.0",
+    "@aws-sdk/client-secrets-manager": "^3.1185.0",
+    "@aws-sdk/lib-dynamodb": "^3.1185.0",
     "@hono/aws-lambda": "^1.0.2",
     "@hono/node-server": "^2.1.11",
     "hono": "^4.13.23",

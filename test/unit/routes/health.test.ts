@@ -1,9 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { createApp } from '../../../src/app.js';
-import { loadConfig } from '../../../src/config.js';
-import { createLogger } from '../../../src/lib/logger.js';
+import { testDeps } from '../../support/deps.js';
 
-const app = createApp({ config: loadConfig({}), logger: createLogger({}, () => {}), now: () => new Date(0) });
+const app = createApp(testDeps());
 
 describe('GET /health', () => {
   it('returns ok', async () => {
@@ -12,9 +11,9 @@ describe('GET /health', () => {
     expect(await res.json()).toEqual({ status: 'ok' });
   });
 
-  it('returns the error body for unknown routes', async () => {
+  it('requires auth for every other path, including unknown ones', async () => {
     const res = await app.request('/nope');
-    expect(res.status).toBe(404);
-    expect(await res.json()).toEqual({ error: { code: 'not_found', message: 'No route for GET /nope' } });
+    expect(res.status).toBe(401);
+    expect(await res.json()).toEqual({ error: { code: 'unauthorized', message: 'Missing API-Version header' } });
   });
 });

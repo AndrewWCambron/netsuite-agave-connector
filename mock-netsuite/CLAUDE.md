@@ -18,7 +18,7 @@ A Hono app that imitates the parts of NetSuite's REST API the connector uses, so
 - SuiteQL responses copy NetSuite: every value is a string, null columns are omitted from items, each item has `links: []`.
 
 - Table and column names copy NetSuite's analytics tables: `vendor`, `customer`, `job`, `account`, `item`, `transaction`, `transactionline`, `previoustransactionlinelink` (payment → bill links), `entityaddress`, `customrecord_cseg_cost_code`, `customrecord_cseg_cost_type`, `deletedrecord`.
-- Register SQLite functions for NetSuite/Oracle SQL used by the connector: `TO_DATE(text, format)` → ISO text, `NVL(a, b)`, `BUILTIN.DF(x)` → x.
+- Register SQLite functions for NetSuite/Oracle SQL used by the connector: `TO_DATE(text, format)` → ISO text (date-only formats give date-only text), `TO_CHAR(date, format)`, `NVL(a, b)`, `BUILTIN.DF(x)` → x.
 - Dates are stored as ISO text in the account time zone so comparisons work.
 - Creating a record writes `datecreated` and `lastmodifieddate`.
 

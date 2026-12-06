@@ -47,3 +47,8 @@ This fits Agave's existing model without an extra field. The connector validates
 - **Agave IDs are UUIDv5**, computed from account, object type and NetSuite ID. Agave's own IDs look like UUIDv5 (third group starts with 5). Forward mapping needs no lookup; IdMap only serves the reverse.
 - **No NetSuite data at rest.** Only IDs, idempotency results and settings are stored. Tax IDs and bank details never land in this service.
 - **On-demand, not cached.** Every read goes to NetSuite. A 30–60 second cache is the first thing to add if NetSuite's concurrency limit becomes a problem.
+- **List requests follow Agave's collection.** Filters and `order_by` arrive in a GET body or as `?filters[]=<json>`; plain `?field=value` parameters are `=` filters. Every field must be in the mapper's allow-list, so unknown query parameters get 400. GET bodies can't travel in a web `Request`, so `src/lambda-event.ts` and `src/routes/request.ts` carry them around the adapters.
+- **`source_data.<field>` filters are rejected.** Agave's collection uses them, but they would put a caller-chosen column name into SuiteQL (rule 2). Supporting them later needs a per-account allow-list of raw columns.
+- **`Project-Id` on `/vendors` is ignored in v1.** NetSuite vendors aren't project-scoped. A later version could return vendors with bills or POs on that job.
+- **List responses are plain JSON arrays** with `page` / `per_page` paging. **(verify** against Agave's API reference; the collection has no response examples.)
+- **Deleted records** (`include_deleted=true`) are appended to the last page as `{ id, source_id, source_create_time: null, source_update_time, status: "Deleted" }`, at most 1000 per request; narrow with `source_update_time`.

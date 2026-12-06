@@ -24,13 +24,16 @@ Milestone numbers (M1–M10) refer to `docs/build-plan.md`.
 
 ### Entry and app
 
-**`src/handler.ts`** (M1): Lambda entry. Creates real dependencies once per cold start. Event types come from `@hono/aws-lambda` (its `LambdaEvent` is not assignable from `@types/aws-lambda`'s event).
+**`src/handler.ts`** (M1, M4): Lambda entry. Creates real dependencies (DynamoDB document client, Secrets Manager) once per cold start and passes each event through `liftGetBody`. Event types come from `@hono/aws-lambda` (its `LambdaEvent` is not assignable from `@types/aws-lambda`'s event).
 ```ts
 export const handler: (event: LambdaEvent, context: LambdaContext) => Promise<APIGatewayProxyResult>;
 ```
 
-**`src/local.ts`** (M1): runs the same app on Node for `npm run dev`, with local fakes for DynamoDB and Secrets Manager.
+**`src/lambda-event.ts`** (M4): `liftGetBody(event: LambdaEvent): LambdaEvent`. The Lambda adapter can't build a GET Request with a body, so a GET body moves to `event.agaveGetBody`.
+
+**`src/local.ts`** (M1, M4): runs the same app on Node for `npm run dev`: accounts and secrets from `.local/` (or `LOCAL_STATE_DIR`) JSON files written by `setup-account`, IdMap in memory, NetSuite = mock on `MOCK_PORT` unless `NETSUITE_BASE_URL_OVERRIDE` is set.
 ```ts
+export const LOCAL_DIR: string; export const LOCAL_ACCOUNTS_FILE: string; export const LOCAL_SECRETS_FILE: string;
 export async function startLocal(port?: number): Promise<void>;
 ```
 
@@ -41,12 +44,13 @@ export interface Deps {
   accounts: AccountStore;
   secrets: SecretStore;
   idMap: IdMapStore;
-  idempotency: IdempotencyStore;
-  netsuiteFactory: (account: Account, creds: NetSuiteCredentials) => NetSuiteClient;
+  idempotency: IdempotencyStore;                       // added in M7
+  netsuiteFactory: (account: Account, creds: NetSuiteCredentials, deadline: number) => NetSuiteClient;
   logger: Logger;
   now: () => Date;
 }
-export function createApp(deps: Deps): Hono<AppEnv>;
+export function netsuiteFactoryFor(config: Config, logger: Logger, fetchFn?: typeof fetch): Deps['netsuiteFactory'];
+export function createApp(deps: Deps): Hono<AppEnv>;   // request log → deps → /health → auth → resource routes
 ```
 
 **`src/config.ts`** (M1)
@@ -70,6 +74,7 @@ export function loadConfig(env?: NodeJS.ProcessEnv): Config;
 export interface RequestContext {
   account: Account;
   settings: AccountSettings;
+  config: Config;
   netsuite: NetSuiteClient;
   ids: IdContext;
   includeSourceData: boolean;
@@ -77,7 +82,10 @@ export interface RequestContext {
   deadline: number;                    // epoch ms
   requestId: string;
 }
-export type AppEnv = { Variables: { ctx: RequestContext; deps: Deps } };
+export type AppEnv = {
+  Variables: { ctx: RequestContext; deps: Deps };
+  Bindings: { incoming?: unknown; event?: { agaveGetBody?: string } };   // raw Node request / Lambda event
+};
 export function getCtx(c: Context<AppEnv>): RequestContext;
 ```
 
@@ -87,7 +95,8 @@ export function getCtx(c: Context<AppEnv>): RequestContext;
 ```ts
 export function authMiddleware(deps: Deps): MiddlewareHandler<AppEnv>;
 // Checks API-Version, Client-Id, Client-Secret (hash, constant time), Account-Token (hash → Accounts table),
-// loads credentials, builds RequestContext. 401 `unauthorized` on any failure.
+// loads credentials, builds RequestContext. 401 `unauthorized` on any failure. Skips PUBLIC_PATHS (/health).
+export const PUBLIC_PATHS: Set<string>;
 ```
 
 **`src/middleware/errors.ts`** (M1)
@@ -105,7 +114,7 @@ export function fromNetSuiteError(err: NetSuiteError): ApiError;
 
 **`src/middleware/request-log.ts`** (M4)
 ```ts
-export function requestLogMiddleware(logger: Logger): MiddlewareHandler<AppEnv>;
+export function requestLogMiddleware(logger: Logger, now?: () => number): MiddlewareHandler<AppEnv>;
 // One line per request: method, route, account, status, duration, netsuite calls + time. No bodies.
 ```
 
@@ -129,11 +138,14 @@ Each exports a function that registers its routes on the app.
 
 Routes contain no mapping or NetSuite logic: validate with the schema, call a service, return JSON.
 
+**`src/routes/request.ts`** (M4): `readOptionalJsonBody(c): Promise<unknown>` reads a JSON body for any method, including GET (from the Lambda event or the raw Node request); `MAX_GET_BODY_BYTES`.
+
 ### Services
 
 **`src/services/resources.ts`** (M4): generic, object-agnostic operations.
 ```ts
-export async function listResource<R, A>(mapper: Mapper<R, A>, ctx: RequestContext, query: ListQuery): Promise<A[]>;
+// Appends deleted records (include_deleted=true) to the last page.
+export async function listResource<R, A>(mapper: Mapper<R, A>, ctx: RequestContext, query: ListQuery): Promise<Array<A | DeletedRecord>>;
 export async function showResource<R, A>(mapper: Mapper<R, A>, ctx: RequestContext, rawId: string): Promise<A>;
 export async function createResource<R, A, C>(mapper: WritableMapper<R, A, C>, ctx: RequestContext, body: C): Promise<A>;
 export async function updateResource<R, A, C, U>(mapper: WritableMapper<R, A, C, U>, ctx: RequestContext, rawId: string, body: U): Promise<A>;
@@ -158,8 +170,9 @@ export function deriveIdempotencyKey(ctx: RequestContext, method: string, path: 
 
 **`src/services/change-query.ts`** (M4)
 ```ts
-export function applyOverlap(filters: AgaveFilter[], overlapMinutes: number): AgaveFilter[];   // shifts source_update_time >= / >
-export async function listDeleted(ctx: RequestContext, mapper: Mapper<unknown, unknown>, since: string): Promise<DeletedRecord[]>;
+export function applyOverlap(filters: AgaveFilter[], overlapMinutes: number): AgaveFilter[];   // shifts source_update_time >= / >; > becomes >=
+export function changeQuerySince(filters: AgaveFilter[]): string | null;
+export async function listDeleted(ctx: RequestContext, mapper: Pick<Mapper, 'objectType' | 'netsuiteRecordType'>, since: string | null): Promise<DeletedRecord[]>;  // ≤ 1000
 ```
 
 ### Agave side: schemas, IDs, filters
@@ -173,10 +186,14 @@ export const AgaveRawId: z.ZodType<string>;                // uuid | `source_id:
 export const Address: z.ZodObject<…>;                      // street_1, street_2, city, state, postal_code, country
 export const AgaveFilterSchema: z.ZodObject<…>;            // { field, operator, value }
 export const OrderBySchema: z.ZodObject<…>;                // { field, dir: 'ASC' | 'DESC' }
-export const ListQuerySchema: z.ZodObject<…>;              // page, per_page (≤1000), filters[], order_by[], include_deleted
+export const ListQuerySchema: z.ZodObject<…>;              // page, per_page (≤1000, default 100), filters[], order_by[], include_deleted
 export const BaseRecord: z.ZodObject<…>;                   // id, source_id, source_create_time, source_update_time, source_data?
+export const DeletedRecord: z.ZodObject<…>;                // BaseRecord + status: 'Deleted'
+export const RecordStatus: z.ZodEnum<['Active', 'Inactive']>;
+export const FILTER_OPERATORS; export const MAX_PER_PAGE = 1000; export const DEFAULT_PER_PAGE = 100;
 export type ListQuery = z.infer<typeof ListQuerySchema>;
-export type AgaveFilter = z.infer<typeof AgaveFilterSchema>;
+export type AgaveFilter = z.infer<typeof AgaveFilterSchema>;   // operator lower-cased; 'in' takes a list
+export type OrderBy; export type AgaveAddress; export type BaseRecordFields;
 ```
 
 One file per resource, each exporting the response schema and (if writable) create/update schemas and inferred types:
@@ -201,20 +218,25 @@ export type ObjectType = 'vendor' | 'project' | 'customer' | 'cost_code' | 'cost
   | 'bank_account' | 'item' | 'ap_invoice' | 'ap_invoice_line_item' | 'ap_payment' | 'ap_payment_line_item';
 export type ParsedId = { kind: 'agave'; agaveId: string } | { kind: 'source'; netsuiteId: string };
 export function parseRawId(raw: string): ParsedId;         // 400 on anything else
+export function uuidv5(name: string, namespace: string): string;
 export function toAgaveId(accountId: string, objectType: ObjectType, netsuiteId: string): string;
 export interface IdContext {
   agaveId(objectType: ObjectType, netsuiteId: string | null): string | null;   // computes + queues for IdMap
   flush(): Promise<void>;                                                      // batch-writes queued pairs
+  lookup(agaveId: string): Promise<IdMapEntry | null>;                         // queued pairs, then IdMap; this account only
 }
 export function createIdContext(accountId: string, idMap: IdMapStore): IdContext;
-export async function resolveId(ctx: RequestContext, objectType: ObjectType, raw: string): Promise<string>; // → NetSuite ID or 404
+export async function resolveId(ctx: { ids: IdContext }, objectType: ObjectType, raw: string): Promise<string>; // → NetSuite ID or 404
 ```
 
 **`src/agave/filters.ts`** (M4)
 ```ts
-export function parseListQuery(query: Record<string, string>, body: unknown): ListQuery;  // filters may arrive in the GET body or ?filters=
-export function filtersToWhere(filters: AgaveFilter[], fields: FilterFieldMap, tz: string): SuiteQLCondition[];
-// Unknown field → ApiError(400, 'invalid_request'). Operators: = != > >= < <= in like.
+// filters/order_by from the GET body, ?filters[]=<json> or plain ?field=value ("=" filters); page/per_page from the query
+export function parseListQuery(query: Record<string, string[]>, body: unknown): ListQuery;
+export type IdResolver = (objectType: ObjectType, raw: string) => Promise<string>;
+export async function filtersToWhere(filters: AgaveFilter[], fields: FilterFieldMap, tz: string, resolve: IdResolver): Promise<SuiteQLCondition[]>;
+// Unknown field (including source_data.*) → ApiError(400, 'invalid_request'). Operators: = != > >= < <= in like.
+export const MAX_RESULT_WINDOW = 100_000;               // page * per_page limit
 export function orderByToSql(orderBy: OrderBy[], fields: FilterFieldMap): SuiteQLOrder[];
 export function toLimitOffset(page: number, perPage: number): { limit: number; offset: number };
 ```
@@ -226,10 +248,10 @@ export function buildOpenApiDocument(): OpenAPIObject;     // from the zod schem
 
 ### NetSuite side
 
-**`src/netsuite/types.ts`** (M3+): row shapes as returned by SuiteQL. Values are strings; NetSuite omits null columns from items, so the client fills missing keys with null.
+**`src/netsuite/types.ts`** (M3+): row shapes as returned by SuiteQL. Values are strings; NetSuite omits null columns from items, so the client fills missing keys with null. Mappers select dates with `TO_CHAR` so they arrive as ISO text in the account zone.
 ```ts
 export interface NsVendorRow { id: string; entityid: string; companyname: string | null; isperson: 'T' | 'F'; firstname: string | null; lastname: string | null; email: string | null; phone: string | null; fax: string | null; url: string | null; taxidnum: string | null; isinactive: 'T' | 'F'; datecreated: string; lastmodifieddate: string; addr1: string | null; addr2: string | null; city: string | null; state: string | null; zip: string | null; country: string | null; }
-export interface NsJobRow { … }
+export interface NsJobRow { id; entityid; companyname; entitystatus; jobtype; startdate; projectedenddate; enddate; parent; isinactive; datecreated; lastmodifieddate; addr1…country }
 export interface NsAccountRow { … }
 export interface NsItemRow { … }
 export interface NsSegmentValueRow { … }
@@ -282,7 +304,11 @@ export function baseUrlFor(accountId: string, override: string | null): string;
 export type SqlLiteral = string & { __brand: 'SqlLiteral' };
 export type SqlOperator = '=' | '!=' | '>' | '>=' | '<' | '<=' | 'IN' | 'NOT IN' | 'LIKE';
 export interface SuiteQLOrder { column: string; dir: 'ASC' | 'DESC'; }           // column: plain identifier
+export interface SqlExpr { readonly text: string }                               // branded
+export function expr(text: string): SqlExpr;               // trusted column expression from mapper code, e.g. NVL(a, b)
+export type SqlColumn = string | SqlExpr;                  // conditions and ORDER BY take either
 export function escapeLiteral(value: string | number | boolean | null): SqlLiteral;
+export function toDateOnlyLiteral(date: string): SqlLiteral;                      // TO_DATE('YYYY-MM-DD','YYYY-MM-DD')
 export function toDateLiteral(isoUtc: string, timeZone: string): SqlLiteral;      // TO_DATE('…','YYYY-MM-DD HH24:MI:SS')
 export interface SuiteQLCondition { readonly sql: string; }                       // branded; built only by helpers below
 export function condition(column: string, op: SqlOperator, value: SqlLiteral | SqlLiteral[]): SuiteQLCondition;  // column: plain identifier
@@ -340,11 +366,18 @@ export interface AccountSettings {
   subcontractFormId: string | null;
   paymentMethodField: string | null;
 }
-export type FilterFieldMap = Record<string, { column: string; type: 'string' | 'number' | 'date' | 'datetime' | 'boolean' | 'id'; objectType?: ObjectType }>;
+export interface FilterField {
+  column: SqlColumn; type: 'string' | 'number' | 'date' | 'datetime' | 'boolean' | 'id'; objectType?: ObjectType;
+  toNetSuite?: (value) => string | number | boolean | null;   // e.g. status 'Inactive' → isinactive 'T'
+  sortable?: boolean;                                          // default true
+}
+export type FilterFieldMap = Record<string, FilterField>;
 export interface MapContext { ids: IdContext; settings: AccountSettings; includeSourceData: boolean; }
 export interface Mapper<Row, Agave> {
   objectType: ObjectType;
   netsuiteRecordType: string;
+  columns: readonly string[];                         // output column names; passed to suiteql() to fill omitted nulls
+  defaultOrder: readonly SuiteQLOrder[];              // appended after the caller's order_by for stable paging
   filterFields: FilterFieldMap;
   listQuery(where: SuiteQLCondition[], order: SuiteQLOrder[], settings: AccountSettings): SuiteQLBuilder;
   byIdQuery(netsuiteId: string, settings: AccountSettings): SuiteQLBuilder;
@@ -366,6 +399,12 @@ export type ResolvedRefs = Map<string, string>;       // field path → NetSuite
 ```ts
 export function fromNsBool(v: string | null): boolean;
 export function statusFromInactive(isinactive: string | null): 'Active' | 'Inactive';
+export function inactiveFromStatus(status): 'T' | 'F' | null;   // filter value conversion
+export function toUtc(local: string | null, ctx: MapContext): string | null;
+export function selectDateTime(column: string, alias: string): string;   // TO_CHAR(..., 'YYYY-MM-DD HH24:MI:SS') AS alias
+export function selectDate(column: string, alias: string): string;
+export const ADDRESS_COLUMNS; export const ADDRESS_OUTPUT;               // entityaddress a.* via defaultbillingaddress
+export function entityNameExpr(alias: string): SqlExpr;                  // NVL(companyname, firstname || ' ' || lastname)
 export function nullIfEmpty(v: string | null | undefined): string | null;
 export function addressFromRow(row: { addr1: string | null; addr2: string | null; city: string | null; state: string | null; zip: string | null; country: string | null }): AgaveAddress | null;
 export function baseFields(row: { id: string; datecreated: string; lastmodifieddate: string }, objectType: ObjectType, ctx: MapContext, rawRow: unknown): BaseRecordFields;
@@ -374,7 +413,7 @@ export function copySourceData(target: Record<string, unknown>, sourceData: Reco
 
 | File | Exports | Notes | M |
 | --- | --- | --- | --- |
-| `src/mappers/vendor.ts` | `vendorMapper: WritableMapper<NsVendorRow, Vendor, VendorCreate, VendorUpdate>` | Joins default billing address; person vendors | 4, 8 |
+| `src/mappers/vendor.ts` | `vendorMapper: WritableMapper<NsVendorRow, Vendor, VendorCreate, VendorUpdate>` (`Mapper` until M8) | Joins default billing address; person vendors | 4, 8 |
 | `src/mappers/project.ts` | `projectMapper: Mapper<NsJobRow, Project>` | | 4 |
 | `src/mappers/cost-code.ts` | `costCodeMapper`, `costTypeMapper`, `interface CostCodeStrategy`, `strategyFor(settings): CostCodeStrategy` | Three strategies: `customSegmentStrategy`, `otherChargeItemStrategy`, `projectTaskStrategy` | 5 |
 | `src/mappers/ledger-account.ts` | `ledgerAccountMapper`, `bankAccountMapper` | | 5 |
@@ -395,15 +434,20 @@ export function validateTotals(header: { total_amount?: string }, lines: { amoun
 ```ts
 export interface Account { accountId: string; clientId: string; clientSecretHash: string; netsuiteAccountId: string; secretArn: string; settings: AccountSettings; }
 export interface AccountStore { getByTokenHash(tokenHash: string): Promise<Account | null>; put(tokenHash: string, account: Account): Promise<void>; }
+export const AccountSettingsSchema; export const AccountSchema;   // zod, validated on every read and write
 export function dynamoAccountStore(doc: DynamoDBDocumentClient, table: string): AccountStore;
-export function memoryAccountStore(): AccountStore;       // local dev + tests
+export function memoryAccountStore(initial?: Record<string, Account>): AccountStore;   // tests
+export function fileAccountStore(path: string): AccountStore;                          // local dev (.local/accounts.json)
 ```
 
 **`src/store/secrets.ts`** (M4)
 ```ts
 export interface SecretStore { getNetSuiteCredentials(secretArn: string): Promise<NetSuiteCredentials>; }
-export function secretsManagerStore(client: SecretsManagerClient, ttlMs?: number): SecretStore;   // 5-minute cache
-export function fileSecretStore(path: string): SecretStore;                                        // local dev
+export const NetSuiteCredentialsSchema;
+export class SecretNotFoundError extends Error {}
+export function secretsManagerStore(client: SecretsManagerClient, ttlMs?: number, now?: () => number): SecretStore;   // 5-minute cache
+export function memorySecretStore(secrets: Record<string, NetSuiteCredentials>): SecretStore;                        // tests
+export function fileSecretStore(path: string): SecretStore;                                                          // local dev (.local/secrets.json)
 ```
 
 **`src/store/id-map.ts`** (M4)
@@ -411,7 +455,7 @@ export function fileSecretStore(path: string): SecretStore;                     
 export interface IdMapEntry { agaveId: string; accountId: string; objectType: ObjectType; netsuiteId: string; parentAgaveId?: string; }
 export interface IdMapStore { get(agaveId: string): Promise<IdMapEntry | null>; putMany(entries: IdMapEntry[]): Promise<void>; }
 export function dynamoIdMapStore(doc: DynamoDBDocumentClient, table: string): IdMapStore;   // BatchWrite, 25 per call, skips known IDs
-export function memoryIdMapStore(): IdMapStore;
+export function memoryIdMapStore(): IdMapStore & { size(): number };
 ```
 
 **`src/store/idempotency.ts`** (M7)
@@ -428,12 +472,14 @@ export function dynamoIdempotencyStore(doc: DynamoDBDocumentClient, table: strin
 export function memoryIdempotencyStore(): IdempotencyStore;
 ```
 
+**`src/store/json-file.ts`** (M4): `readJsonFile<T>(path, fallback)`, `writeJsonFile(path, value)` (atomic, mode 600) for the local stores.
+
 ### Lib
 
 | File | Exports | M |
 | --- | --- | --- |
 | `src/lib/money.ts` | `parseMoney(s: string): number` (cents), `formatMoney(cents: number): string`, `sumMoney(values: string[]): string` | 6 |
-| `src/lib/time.ts` | `utcToZone(isoUtc, tz): string` (M3), `zoneToUtc(local, tz): string`, `minusMinutes(isoUtc, n): string`, `dateOnly(iso): string` | 3, 4 |
+| `src/lib/time.ts` | `utcToZone(isoUtc, tz): string` (M3), `zoneToUtc(local, tz): string`, `minusMinutes(isoUtc, n): string`, `dateOnly(iso): string`, `isIsoDateTime(s): boolean` | 3, 4 |
 | `src/lib/hash.ts` | `sha256Hex(s): string`, `constantTimeEqual(a, b): boolean`, `stableJsonHash(value: unknown): string` | 4 |
 | `src/lib/logger.ts` | `interface Logger { info(event: string, fields?: LogFields): void; warn(...); error(...) }`, `createLogger(base, sink?): Logger` (JSON lines to stdout or `sink`; drops any field named body, row, source_data at any depth) | 1 |
 
@@ -469,7 +515,8 @@ export function memoryIdempotencyStore(): IdempotencyStore;
 | File | Exports | M |
 | --- | --- | --- |
 | `scripts/dev.ts` | `npm run dev`: starts the mock (`MOCK_PORT`, default 4010) and the connector (`PORT`, default 3000) in one process | 2 |
-| `scripts/setup-account.ts` | CLI: creates an account (settings from `scripts/account.example.json`), stores a hashed token and client secret, writes credentials to the secret store, prints the headers to use. `--target local\|aws` | 4 |
+| `scripts/setup-account.ts` | CLI: creates an account (settings from `scripts/account.example.json`), stores a hashed token and client secret, writes credentials to the secret store, prints the headers to use. `--target local\|aws`, `--settings`, `--credentials` (default: mock credentials for local), `--accounts-table`, `--account-id` | 4 |
+| `scripts/account.example.json` | `netsuiteAccountId` + `settings` matching the mock seed | 4 |
 | `scripts/run-collection.ts` | Runs Newman with `postman/AgaveAPI-2024-09-10.json`, `postman/local.postman_environment.json` and the folder allow-list `postman/in-scope.json` | 10 |
 
 ## test/
@@ -493,13 +540,17 @@ export function memoryIdempotencyStore(): IdempotencyStore;
 | `test/unit/netsuite/semaphore.test.ts` | Concurrency cap, per-account instances | 3 |
 | `test/unit/lib/time.test.ts` | `utcToZone` across DST | 3 |
 | `test/e2e/netsuite-client.test.ts` | Client reads the 25 vendors from the mock over HTTP; injection stays a value; 404/401; retries through 429s | 3 |
-| `test/unit/agave/ids.test.ts` | `parseRawId`, UUIDv5 stability | 4 |
-| `test/unit/agave/filters.test.ts` | Operators, unknown fields rejected, overlap applied | 4 |
+| `test/support/deps.ts` | `testDeps(overrides?, logs?)`: full `Deps` with memory stores | 4 |
+| `test/unit/agave/ids.test.ts` | `parseRawId`, UUIDv5 known vectors and stability, IdContext, `resolveId` | 4 |
+| `test/unit/agave/filters.test.ts` | Query parsing, operators, unknown fields rejected, overlap applied | 4 |
+| `test/unit/lambda-event.test.ts` | `liftGetBody` | 4 |
+| `test/unit/lib/hash.test.ts` | Hash helpers | 4 |
 | `test/unit/mappers/*.test.ts` | One per mapper: fixtures + edge cases from `docs/field-mapping.md` | 4–9 |
 | `test/unit/mappers/retainage.test.ts` | Valid retainage, wrong account, positive amount, totals mismatch | 7 |
 | `test/unit/lib/money.test.ts` | Cents arithmetic, rounding, negative values | 6 |
-| `test/e2e/setup.ts` | Starts mock + connector on random ports with memory stores; seeds an account | 4 |
-| `test/e2e/vendors.test.ts` | List, show by both ID forms, filters, paging, bulk write | 4, 8 |
+| `test/e2e/setup.ts` | `startStack(opts?)`: mock + connector on random ports with memory stores and one account; `call`/`json` helpers (GET bodies via node:http) | 4 |
+| `test/e2e/vendors.test.ts` | List, show by both ID forms, filters (body, `filters[]`, plain params), paging, auth 401s, logging, bulk write (M8) | 4, 8 |
+| `test/e2e/projects.test.ts` | List, show by both ID forms, status/date/customer filters | 4 |
 | `test/e2e/ap-invoices.test.ts` | Read with retainage; create; duplicate create → one bill; missing vendor → 422 | 6, 7 |
 | `test/e2e/change-queries.test.ts` | Visibility delay + overlap returns late records; deleted records | 4 |
 | `test/e2e/resilience.test.ts` | `MOCK_429_RATE=0.3` still succeeds; NetSuite 400 passes `source_error` through | 3, 7 |

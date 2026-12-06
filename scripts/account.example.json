@@ -1,0 +1,16 @@
+{
+  "_comment": "Account settings for the mock NetSuite seed. IDs are NetSuite internal IDs (mock-netsuite/src/seed.ts SEED_IDS).",
+  "netsuiteAccountId": "TSTDRV1234567",
+  "settings": {
+    "subsidiaryId": "1",
+    "timeZone": "America/Los_Angeles",
+    "costCodeDesign": "custom_segment",
+    "costCodeSegmentId": "cseg_cost_code",
+    "costTypeSegmentId": "cseg_cost_type",
+    "retainageAccountId": "4",
+    "defaultJobCostAccountId": "5",
+    "costTypeAccounts": { "L": "5", "M": "6", "S": "7", "E": "8", "O": "9" },
+    "subcontractFormId": null,
+    "paymentMethodField": null
+  }
+}

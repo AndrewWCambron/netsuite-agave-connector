@@ -1,16 +1,15 @@
 import { Hono } from 'hono';
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
-import type { AppEnv } from '../../../src/app.js';
-import { loadConfig } from '../../../src/config.js';
-import { createLogger } from '../../../src/lib/logger.js';
+import type { AppEnv } from '../../../src/context.js';
+import { testDeps } from '../../support/deps.js';
 import { ApiError, errorHandler } from '../../../src/middleware/errors.js';
 import { DeadlineExceededError, NetSuiteError } from '../../../src/netsuite/errors.js';
 
 function appThrowing(err: Error, logs: string[] = []): Hono<AppEnv> {
   const app = new Hono<AppEnv>();
   app.use('*', async (c, next) => {
-    c.set('deps', { config: loadConfig({}), logger: createLogger({}, (l) => logs.push(l)), now: () => new Date(0) });
+    c.set('deps', testDeps({}, logs));
     await next();
   });
   app.get('/x', () => {
