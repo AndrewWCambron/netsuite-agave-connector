@@ -52,6 +52,67 @@ export interface NsJobRow {
   country: string | null;
 }
 
+/** Custom segment value record (customrecord_<segmentId>). Dates aliased from created / lastmodified. */
+export interface NsSegmentValueRow {
+  id: string;
+  name: string;
+  description: string | null;
+  parent: string | null;
+  isinactive: 'T' | 'F';
+  datecreated: string;
+  lastmodifieddate: string;
+}
+
+/** "Other charge" item named {project number}-{code}.{type}, joined to its job. */
+export interface NsCostCodeItemRow {
+  id: string;
+  itemid: string;
+  displayname: string | null;
+  project: string | null;
+  projectnumber: string | null;
+  isinactive: 'T' | 'F';
+  datecreated: string;
+  lastmodifieddate: string;
+}
+
+/** projecttask. (verify column names in a real account) */
+export interface NsProjectTaskRow {
+  id: string;
+  title: string;
+  project: string;
+  parent: string | null;
+  status: string | null;
+  datecreated: string;
+  lastmodifieddate: string;
+}
+
+export interface NsAccountRow {
+  id: string;
+  acctnumber: string | null;
+  fullname: string;
+  accttype: string;
+  description: string | null;
+  parent: string | null;
+  isinactive: 'T' | 'F';
+  datecreated: string;
+  lastmodifieddate: string;
+}
+
+export interface NsItemRow {
+  id: string;
+  itemid: string;
+  displayname: string | null;
+  itemtype: string;
+  purchasedescription: string | null;
+  cost: string | null;
+  expenseaccount: string | null;
+  incomeaccount: string | null;
+  assetaccount: string | null;
+  isinactive: 'T' | 'F';
+  datecreated: string;
+  lastmodifieddate: string;
+}
+
 /** NetSuite's deleted-records table. (verify column names in a real account) */
 export interface NsDeletedRow {
   id: string;

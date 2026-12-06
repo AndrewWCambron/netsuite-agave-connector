@@ -18,7 +18,7 @@ Work top to bottom. Each milestone ends with something that runs. Tick a box onl
   Auth middleware, Accounts table + Secrets Manager access (local fakes in dev), `scripts/setup-account.ts`, `GET /vendors`, `GET /vendors/{id}`, `GET /projects`, `GET /projects/{id}`. UUIDv5 IDs written to IdMap. `source_data`, filters, `order_by`, paging.
   Done when: e2e tests list and show vendors and projects by Agave ID and by `source_id:`; an unknown filter field returns 400; missing headers return 401.
 
-- [ ] **5. Reference data**
+- [x] **5. Reference data**
   Cost codes and cost types (custom segment strategy first, the other two strategies behind the same interface), ledger accounts, bank accounts, items.
   Done when: e2e tests list each; tiered cost codes return `parent_id`; switching `costCodeDesign` in settings changes the source without code changes.
 

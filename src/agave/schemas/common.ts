@@ -1,6 +1,8 @@
 import { z } from 'zod';
 
 export const Money = z.string().regex(/^-?\d+(\.\d{1,2})?$/, 'Money must be a decimal string like "10.00"');
+/** Unit costs and quantities: any number of decimals (Agave's collection sends "7.75000"). */
+export const Decimal = z.string().regex(/^-?\d+(\.\d+)?$/, 'Expected a decimal string like "7.75"');
 export const IsoDate = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Expected YYYY-MM-DD');
 export const IsoDateTime = z.string().regex(
   /^\d{4}-\d{2}-\d{2}(T\d{2}:\d{2}(:\d{2}(\.\d{1,9})?)?(Z|[+-]\d{2}:\d{2})?)?$/,

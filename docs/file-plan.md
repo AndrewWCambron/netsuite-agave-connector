@@ -138,6 +138,8 @@ Each exports a function that registers its routes on the app.
 
 Routes contain no mapping or NetSuite logic: validate with the schema, call a service, return JSON.
 
+**`src/routes/read-routes.ts`** (M5): `registerReadRoutes(app, path, source: MapperSource<A>)` registers `GET <path>` and `GET <path>/:id`. `MapperSource<A> = Mapper<unknown, A> | ((settings) => Mapper<unknown, A> | null)`; a null mapper (object not configured) lists `[]` and shows 404. Every read-only route file calls it.
+
 **`src/routes/request.ts`** (M4): `readOptionalJsonBody(c): Promise<unknown>` reads a JSON body for any method, including GET (from the Lambda event or the raw Node request); `MAX_GET_BODY_BYTES`.
 
 ### Services
@@ -180,6 +182,7 @@ export async function listDeleted(ctx: RequestContext, mapper: Pick<Mapper, 'obj
 **`src/agave/schemas/common.ts`** (M4)
 ```ts
 export const Money: z.ZodType<string>;                     // "10.00"
+export const Decimal: z.ZodType<string>;                   // unit costs, quantities: "7.75000" (M5)
 export const IsoDate: z.ZodType<string>;                   // "2026-12-06"
 export const IsoDateTime: z.ZodType<string>;
 export const AgaveRawId: z.ZodType<string>;                // uuid | `source_id:${string}`
@@ -252,8 +255,11 @@ export function buildOpenApiDocument(): OpenAPIObject;     // from the zod schem
 ```ts
 export interface NsVendorRow { id: string; entityid: string; companyname: string | null; isperson: 'T' | 'F'; firstname: string | null; lastname: string | null; email: string | null; phone: string | null; fax: string | null; url: string | null; taxidnum: string | null; isinactive: 'T' | 'F'; datecreated: string; lastmodifieddate: string; addr1: string | null; addr2: string | null; city: string | null; state: string | null; zip: string | null; country: string | null; }
 export interface NsJobRow { id; entityid; companyname; entitystatus; jobtype; startdate; projectedenddate; enddate; parent; isinactive; datecreated; lastmodifieddate; addr1…country }
-export interface NsAccountRow { … }
-export interface NsItemRow { … }
+export interface NsAccountRow { id; acctnumber; fullname; accttype; description; parent; isinactive; datecreated; lastmodifieddate }
+export interface NsItemRow { id; itemid; displayname; itemtype; purchasedescription; cost; expenseaccount; incomeaccount; assetaccount; isinactive; datecreated; lastmodifieddate }
+export interface NsSegmentValueRow { id; name; description; parent; isinactive; datecreated; lastmodifieddate }   // customrecord_<segmentId>
+export interface NsCostCodeItemRow { id; itemid; displayname; project; projectnumber; isinactive; datecreated; lastmodifieddate }
+export interface NsProjectTaskRow { id; title; project; parent; status; datecreated; lastmodifieddate }
 export interface NsSegmentValueRow { … }
 export interface NsBillRow { … }
 export interface NsBillLineRow { … }
@@ -405,6 +411,9 @@ export function selectDateTime(column: string, alias: string): string;   // TO_C
 export function selectDate(column: string, alias: string): string;
 export const ADDRESS_COLUMNS; export const ADDRESS_OUTPUT;               // entityaddress a.* via defaultbillingaddress
 export function entityNameExpr(alias: string): SqlExpr;                  // NVL(companyname, firstname || ' ' || lastname)
+export function refId(ctx: MapContext, objectType: ObjectType, netsuiteId: string | null): string | null;   // M5
+export function decimalOrNull(v: string | null): string | null;          // M5
+export function codeNames(names: Record<string, string>): { toName(code), toCode(filterValue) };   // M5: type code ↔ readable name
 export function nullIfEmpty(v: string | null | undefined): string | null;
 export function addressFromRow(row: { addr1: string | null; addr2: string | null; city: string | null; state: string | null; zip: string | null; country: string | null }): AgaveAddress | null;
 export function baseFields(row: { id: string; datecreated: string; lastmodifieddate: string }, objectType: ObjectType, ctx: MapContext, rawRow: unknown): BaseRecordFields;
@@ -415,9 +424,9 @@ export function copySourceData(target: Record<string, unknown>, sourceData: Reco
 | --- | --- | --- | --- |
 | `src/mappers/vendor.ts` | `vendorMapper: WritableMapper<NsVendorRow, Vendor, VendorCreate, VendorUpdate>` (`Mapper` until M8) | Joins default billing address; person vendors | 4, 8 |
 | `src/mappers/project.ts` | `projectMapper: Mapper<NsJobRow, Project>` | | 4 |
-| `src/mappers/cost-code.ts` | `costCodeMapper`, `costTypeMapper`, `interface CostCodeStrategy`, `strategyFor(settings): CostCodeStrategy` | Three strategies: `customSegmentStrategy`, `otherChargeItemStrategy`, `projectTaskStrategy` | 5 |
-| `src/mappers/ledger-account.ts` | `ledgerAccountMapper`, `bankAccountMapper` | | 5 |
-| `src/mappers/item.ts` | `itemMapper` | | 5 |
+| `src/mappers/cost-code.ts` | `costCodeMapper(settings): Mapper<unknown, CostCode>`, `costTypeMapper(settings): Mapper<unknown, CostType> \| null`, `interface CostCodeStrategy { design; costCodes; costTypes }`, `strategyFor(settings)`, `customSegmentStrategy(settings)`, `otherChargeItemStrategy()`, `projectTaskStrategy()`, `segmentCostTypeMapper(segmentId)`, `parseCostCodeItemName(itemid, projectNumber)`, `splitTaskTitle(title)` | Strategy picked per request from `costCodeDesign`; cost types always from the cost type segment | 5 |
+| `src/mappers/ledger-account.ts` | `ledgerAccountMapper`, `bankAccountMapper`, `ACCOUNT_TYPES` | Bank accounts = `accttype = 'Bank'`, own ID type | 5 |
+| `src/mappers/item.ts` | `itemMapper`, `ITEM_TYPES` | | 5 |
 | `src/mappers/ap-invoice.ts` | `apInvoiceMapper: WritableMapper<NsBillRow, ApInvoice, ApInvoiceCreate>`, `apInvoiceLineMapper: LineItemMapper<NsBillLineRow, ApInvoiceLineItem>` | Item vs expense lines; cost code columns from strategy | 6, 7 |
 | `src/mappers/ap-payment.ts` | `apPaymentMapper`, `apPaymentLineMapper` | Payment method rule | 9 |
 
@@ -492,7 +501,7 @@ export function memoryIdempotencyStore(): IdempotencyStore;
 | `mock-netsuite/src/lambda.ts` | `handler` (for the deployed demo; copies the bundled SQLite file to `/tmp` on cold start) | 10 |
 | `mock-netsuite/src/db.ts` | `type Database` (`node:sqlite` `DatabaseSync`), `openDb(path?: string, visibility?: VisibilityOptions): Database` (schema + one view per `ns_` table), `registerNetSuiteFunctions(db)` (`TO_DATE`, `NVL`, `BUILTIN_DF`), `toSqlite(suiteql): string` (rewrites `BUILTIN.DF`, quotes `transaction`), `toDate(text, format)` | 2 |
 | `mock-netsuite/src/schema.sql` | Physical `ns_`-prefixed tables (views get NetSuite's names): `vendor`, `customer`, `job`, `entityaddress`, `account`, `item`, `customrecord_cseg_cost_code`, `customrecord_cseg_cost_type`, `transaction`, `transactionline`, `previoustransactionlinelink`, `deletedrecord` | 2 |
-| `mock-netsuite/src/seed.ts` | `seed(db: Database, rngSeed?: number): SeedSummary`, `SEED_IDS` (fixed IDs tests reference) | 2 |
+| `mock-netsuite/src/seed.ts` | `seed(db: Database, rngSeed?: number): SeedSummary`, `SEED_IDS` (fixed IDs tests reference; M5 adds `costCodeItems` 451–455 and `projectTasks` 701–705) | 2, 5 |
 | `mock-netsuite/src/routes/suiteql.ts` | `registerSuiteQLRoute(app, db)`: `Prefer: transient` check, limit ≤ 1000, offset + limit ≤ 100,000, SELECT only, paging envelope with links (visibility delay is in the views) | 2 |
 | `mock-netsuite/src/routes/records.ts` | `registerRecordRoutes(app, db)`: get for `vendor`, `vendorBill` (`expandSubResources`) in M2; create (204 + Location, externalId uniqueness) and patch in M7 (M2 answers writes with 400) | 2, 7 |
 | `mock-netsuite/src/record-writers.ts` | `writeVendor(db, body, id?)`, `writeVendorBill(db, body)`: REST body → table rows | 7 |
@@ -548,9 +557,10 @@ export function memoryIdempotencyStore(): IdempotencyStore;
 | `test/unit/mappers/*.test.ts` | One per mapper: fixtures + edge cases from `docs/field-mapping.md` | 4–9 |
 | `test/unit/mappers/retainage.test.ts` | Valid retainage, wrong account, positive amount, totals mismatch | 7 |
 | `test/unit/lib/money.test.ts` | Cents arithmetic, rounding, negative values | 6 |
-| `test/e2e/setup.ts` | `startStack(opts?)`: mock + connector on random ports with memory stores and one account; `call`/`json` helpers (GET bodies via node:http) | 4 |
+| `test/e2e/setup.ts` | `startStack(opts?)`: mock + connector on random ports with memory stores and one account (`opts.settings` overrides its settings); `call`/`json` helpers (GET bodies via node:http) | 4 |
 | `test/e2e/vendors.test.ts` | List, show by both ID forms, filters (body, `filters[]`, plain params), paging, auth 401s, logging, bulk write (M8) | 4, 8 |
 | `test/e2e/projects.test.ts` | List, show by both ID forms, status/date/customer filters | 4 |
+| `test/e2e/reference-data.test.ts` | Cost codes (tiers, `parent_id`), cost types, ledger and bank accounts, items; one stack per `costCodeDesign` | 5 |
 | `test/e2e/ap-invoices.test.ts` | Read with retainage; create; duplicate create → one bill; missing vendor → 422 | 6, 7 |
 | `test/e2e/change-queries.test.ts` | Visibility delay + overlap returns late records; deleted records | 4 |
 | `test/e2e/resilience.test.ts` | `MOCK_429_RATE=0.3` still succeeds; NetSuite 400 passes `source_error` through | 3, 7 |

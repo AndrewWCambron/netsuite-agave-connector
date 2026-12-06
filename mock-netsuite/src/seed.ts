@@ -28,6 +28,10 @@ export const SEED_IDS = {
   bills: { first: 1001, last: 1015, withRetainage: [1001, 1004, 1009, 1012], retainageRelease: 1015 },
   payments: { first: 2001, last: 2008, appliedToTwoBills: 2001, voided: 2008 },
   deletedVendor: 126,
+  /** "Other charge" items named {project number}-{code}.{type} (costCodeDesign = other_charge_item). */
+  costCodeItems: { first: 451, last: 455 },
+  /** Project tasks (costCodeDesign = project_task); 701 and 704 are parents, 703 is Completed. */
+  projectTasks: { first: 701, last: 705, parents: [701, 704], completed: 703 },
 } as const;
 
 export interface SeedSummary {
@@ -37,6 +41,8 @@ export interface SeedSummary {
   accounts: number;
   items: number;
   costCodes: number;
+  costCodeItems: number;
+  projectTasks: number;
   costTypes: number;
   bills: number;
   payments: number;
@@ -362,6 +368,32 @@ export function seed(db: Database, rngSeed = 20261206): SeedSummary {
     }
     updateStatus.run('Pending Approval', SEED_IDS.bills.last - 1);
 
+    // Cost codes for the other two designs. Added last and without rng() so earlier rows don't change.
+    const costCodeItems: Array<[number, string, string]> = [
+      [451, 'P-301-03-100.L', 'Formwork labor'],
+      [452, 'P-301-03-100.M', 'Formwork material'],
+      [453, 'P-301-03-300.S', 'Cast-in-place concrete subcontract'],
+      [454, 'P-303-09-200.L', 'Drywall labor'],
+      [455, 'P-304-26-100.S', 'Power distribution subcontract'],
+    ];
+    for (const [id, itemid, name] of costCodeItems) {
+      insertItem.run(id, itemid, name, 'OthCharge', name, null, SEED_IDS.accounts.jobCostOther, 'F',
+        '2026-02-01 09:00:00', '2026-02-02 09:00:00');
+    }
+    const insertTask = db.prepare(
+      `INSERT INTO ns_projecttask (id, title, project, parent, status, createddate, lastmodifieddate) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+    );
+    const tasks: Array<[number, string, number, number | null, string]> = [
+      [701, '03 Concrete', 301, null, 'In Progress'],
+      [702, '03-100 Formwork', 301, 701, 'In Progress'],
+      [703, '03-300 Cast-in-Place Concrete', 301, 701, 'Completed'],
+      [704, '09 Finishes', 303, null, 'Not Started'],
+      [705, '09-200 Drywall', 303, 704, 'Not Started'],
+    ];
+    for (const [id, title, project, parent, status] of tasks) {
+      insertTask.run(id, title, project, parent, status, '2026-02-01 09:00:00', '2026-02-03 09:00:00');
+    }
+
     // A vendor that was deleted
     db.prepare(`INSERT INTO ns_deletedrecord (id, recordtype, name, deleteddate) VALUES (?, 'vendor', ?, ?)`)
       .run(SEED_IDS.deletedVendor, 'Westside Trucking', stamp(320));
@@ -371,8 +403,10 @@ export function seed(db: Database, rngSeed = 20261206): SeedSummary {
       customers: customers.length,
       jobs: jobs.length,
       accounts: accounts.length,
-      items: items.length,
+      items: items.length + costCodeItems.length,
       costCodes: costCodeId - 501,
+      costCodeItems: costCodeItems.length,
+      projectTasks: tasks.length,
       costTypes: COST_TYPES.length,
       bills: SEED_IDS.bills.last - SEED_IDS.bills.first + 1,
       payments: applications.length,

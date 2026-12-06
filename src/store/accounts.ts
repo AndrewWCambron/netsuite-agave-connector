@@ -37,6 +37,9 @@ export const AccountSettingsSchema = z.object({
   costTypeAccounts: z.record(z.string(), z.string().regex(/^\d+$/)),
   subcontractFormId: z.string().regex(/^\d+$/).nullable(),
   paymentMethodField: z.string().regex(/^[a-z][a-z0-9_]*$/).nullable(),
+}).refine((s) => s.costCodeDesign !== 'custom_segment' || s.costCodeSegmentId !== null, {
+  message: 'costCodeSegmentId is required when costCodeDesign is custom_segment',
+  path: ['costCodeSegmentId'],
 }) satisfies z.ZodType<AccountSettings>;
 
 export const AccountSchema = z.object({

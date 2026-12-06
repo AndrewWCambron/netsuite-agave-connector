@@ -12,7 +12,9 @@ Five Agave concepts have no direct NetSuite equivalent. Each is a per-account se
 - `other_charge_item`: one "other charge" item per project + code + type, named `{project number}-{code}.{type}`. This is how Procore's own NetSuite connector represents cost codes. Simple, but items aren't project-scoped, so the project number has to live in the name, and there is no hierarchy.
 - `project_task`: NetSuite project tasks as cost codes. Fits accounts that already use project task costing.
 
-All three sit behind one `CostCodeStrategy` interface, so the rest of the code doesn't know which is active.
+All three sit behind one `CostCodeStrategy` interface, so the rest of the code doesn't know which is active. The strategy is chosen per request from the account's settings.
+
+**Cost types** come from the cost type custom segment (`costTypeSegmentId`) under every design. The `.{type}` suffix of an other-charge item has no NetSuite record of its own, so it can't get a stable numeric `source_id`; deriving cost types from item names was dropped for that reason. With no cost type segment, `/cost-types` returns `[]`.
 
 ## 2. Retainage on AP invoices
 
