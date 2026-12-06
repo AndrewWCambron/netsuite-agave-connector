@@ -1,30 +1,57 @@
 import { Hono } from 'hono';
 import type { Config } from './config.js';
+import type { AppEnv } from './context.js';
 import type { Logger } from './lib/logger.js';
+import { authMiddleware } from './middleware/auth.js';
 import { errorHandler, notFoundHandler } from './middleware/errors.js';
+import { requestLogMiddleware } from './middleware/request-log.js';
+import type { NetSuiteCredentials } from './netsuite/auth.js';
+import { baseUrlFor, NetSuiteClient } from './netsuite/client.js';
 import { registerHealthRoutes } from './routes/health.js';
+import { registerProjectRoutes } from './routes/projects.js';
+import { registerVendorRoutes } from './routes/vendors.js';
+import type { Account, AccountStore } from './store/accounts.js';
+import type { IdMapStore } from './store/id-map.js';
+import type { SecretStore } from './store/secrets.js';
 
-/**
- * Milestone 1 shape. Milestone 4 adds accounts, secrets, idMap, idempotency and
- * netsuiteFactory (see docs/file-plan.md) and moves AppEnv to src/context.ts.
- */
+export type { AppEnv } from './context.js';
+
+/** `idempotency: IdempotencyStore` is added with writes in milestone 7. */
 export interface Deps {
   config: Config;
+  accounts: AccountStore;
+  secrets: SecretStore;
+  idMap: IdMapStore;
+  netsuiteFactory: (account: Account, creds: NetSuiteCredentials, deadline: number) => NetSuiteClient;
   logger: Logger;
   now: () => Date;
 }
 
-export type AppEnv = { Variables: { deps: Deps } };
+export function netsuiteFactoryFor(config: Config, logger: Logger, fetchFn?: typeof fetch): Deps['netsuiteFactory'] {
+  return (account, credentials, deadline) =>
+    new NetSuiteClient({
+      baseUrl: baseUrlFor(credentials.accountId, config.netsuiteBaseUrlOverride),
+      credentials,
+      maxConcurrency: config.netsuiteMaxConcurrency,
+      logger,
+      deadline,
+      ...(fetchFn ? { fetch: fetchFn } : {}),
+    });
+}
 
 export function createApp(deps: Deps): Hono<AppEnv> {
   const app = new Hono<AppEnv>();
 
+  app.use('*', requestLogMiddleware(deps.logger, () => deps.now().getTime()));
   app.use('*', async (c, next) => {
     c.set('deps', deps);
     await next();
   });
 
   registerHealthRoutes(app);
+  app.use('*', authMiddleware(deps));
+  registerVendorRoutes(app);
+  registerProjectRoutes(app);
 
   app.notFound(notFoundHandler);
   app.onError(errorHandler);

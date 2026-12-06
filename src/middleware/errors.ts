@@ -3,7 +3,7 @@ import { HTTPException } from 'hono/http-exception';
 import type { ContentfulStatusCode } from 'hono/utils/http-status';
 import { ZodError, z } from 'zod';
 import type { ErrorBody } from '../agave/schemas/errors.js';
-import type { AppEnv } from '../app.js';
+import type { AppEnv } from '../context.js';
 import { DeadlineExceededError, NETWORK_ERROR_STATUS, NetSuiteError } from '../netsuite/errors.js';
 
 export class ApiError extends Error {

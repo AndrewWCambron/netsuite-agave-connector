@@ -10,6 +10,31 @@ import { utcToZone } from '../lib/time.js';
 declare const literalBrand: unique symbol;
 export type SqlLiteral = string & { readonly [literalBrand]: 'SqlLiteral' };
 
+const exprBrand = Symbol('SqlExpr');
+/** A column expression written in mapper code (e.g. NVL(a, b)); never built from caller input. */
+export interface SqlExpr {
+  readonly text: string;
+  readonly [exprBrand]: true;
+}
+
+/** Marks trusted mapper code as a column expression usable in conditions and ORDER BY. */
+export function expr(text: string): SqlExpr {
+  assertFragment(text);
+  return { text, [exprBrand]: true };
+}
+
+/** A plain identifier, or an expression from expr(). */
+export type SqlColumn = string | SqlExpr;
+
+function columnText(column: SqlColumn): string {
+  if (typeof column === 'string') {
+    assertIdentifier(column);
+    return column;
+  }
+  if (column[exprBrand] !== true) throw new Error('Column expressions must come from expr()');
+  return column.text;
+}
+
 const conditionBrand = Symbol('SuiteQLCondition');
 export interface SuiteQLCondition {
   readonly sql: string;
@@ -17,7 +42,7 @@ export interface SuiteQLCondition {
 }
 
 export type SqlOperator = '=' | '!=' | '>' | '>=' | '<' | '<=' | 'IN' | 'NOT IN' | 'LIKE';
-export interface SuiteQLOrder { column: string; dir: 'ASC' | 'DESC'; }
+export interface SuiteQLOrder { column: SqlColumn; dir: 'ASC' | 'DESC'; }
 
 const IDENTIFIER = /^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)?$/;
 const OPERATORS: ReadonlySet<string> = new Set<SqlOperator>(['=', '!=', '>', '>=', '<', '<=', 'IN', 'NOT IN', 'LIKE']);
@@ -57,8 +82,16 @@ export function toDateLiteral(isoUtc: string, timeZone: string): SqlLiteral {
   return `TO_DATE('${utcToZone(isoUtc, timeZone)}', '${SUITEQL_DATE_FORMAT}')` as SqlLiteral;
 }
 
-export function condition(column: string, op: SqlOperator, value: SqlLiteral | SqlLiteral[]): SuiteQLCondition {
-  assertIdentifier(column);
+/** 'YYYY-MM-DD' → TO_DATE literal, for date-only columns (no time zone shift). */
+export function toDateOnlyLiteral(date: string): SqlLiteral {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || Number.isNaN(Date.parse(`${date}T00:00:00Z`))) {
+    throw new RangeError(`Not a YYYY-MM-DD date: ${date}`);
+  }
+  return `TO_DATE('${date}', 'YYYY-MM-DD')` as SqlLiteral;
+}
+
+export function condition(columnIn: SqlColumn, op: SqlOperator, value: SqlLiteral | SqlLiteral[]): SuiteQLCondition {
+  const column = columnText(columnIn);
   if (!OPERATORS.has(op)) throw new Error(`Invalid SuiteQL operator: ${String(op)}`);
   if (op === 'IN' || op === 'NOT IN') {
     if (!Array.isArray(value) || value.length === 0) throw new Error(`${op} needs a non-empty list`);
@@ -68,8 +101,8 @@ export function condition(column: string, op: SqlOperator, value: SqlLiteral | S
   return makeCondition(`${column} ${op} ${value}`);
 }
 
-export function isNull(column: string, negate = false): SuiteQLCondition {
-  assertIdentifier(column);
+export function isNull(columnIn: SqlColumn, negate = false): SuiteQLCondition {
+  const column = columnText(columnIn);
   return makeCondition(`${column} IS ${negate ? 'NOT ' : ''}NULL`);
 }
 
@@ -122,7 +155,7 @@ export class SuiteQLBuilder {
 
   orderBy(...orders: SuiteQLOrder[]): this {
     for (const o of orders) {
-      assertIdentifier(o.column);
+      columnText(o.column);
       if (o.dir !== 'ASC' && o.dir !== 'DESC') throw new Error(`Invalid sort direction: ${String(o.dir)}`);
     }
     this.orders.push(...orders);
@@ -134,7 +167,7 @@ export class SuiteQLBuilder {
     if (this.table === null) throw new Error('SuiteQLBuilder: from() is required');
     const parts = [`SELECT ${this.columns.join(', ')}`, `FROM ${this.table}`, ...this.joins];
     if (this.conditions.length > 0) parts.push(`WHERE ${this.conditions.map((c) => c.sql).join(' AND ')}`);
-    if (this.orders.length > 0) parts.push(`ORDER BY ${this.orders.map((o) => `${o.column} ${o.dir}`).join(', ')}`);
+    if (this.orders.length > 0) parts.push(`ORDER BY ${this.orders.map((o) => `${columnText(o.column)} ${o.dir}`).join(', ')}`);
     return parts.join(' ');
   }
 }

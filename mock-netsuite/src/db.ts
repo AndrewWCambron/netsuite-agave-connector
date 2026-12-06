@@ -63,7 +63,19 @@ export function toDate(text: string, format: string): string {
     throw new Error(`TO_DATE: '${text}' does not match format '${format}'`);
   }
   const g = m.groups;
-  return `${g.year}-${g.month}-${g.day} ${g.hour ?? '00'}:${g.minute ?? '00'}:${g.second ?? '00'}`;
+  // Date-only formats give date-only text, so they compare equal to stored date columns.
+  if (g.hour === undefined) return `${g.year}-${g.month}-${g.day}`;
+  return `${g.year}-${g.month}-${g.day} ${g.hour}:${g.minute ?? '00'}:${g.second ?? '00'}`;
+}
+
+/** Oracle TO_CHAR for stored ISO text and the formats the connector selects. */
+export function toChar(value: string, format: string): string {
+  const m = /^(\d{4})-(\d{2})-(\d{2})(?: (\d{2}):(\d{2}):(\d{2}))?$/.exec(value);
+  if (!m) throw new Error(`TO_CHAR: '${value}' is not a stored date`);
+  const parts: Record<string, string> = {
+    YYYY: m[1] ?? '', MM: m[2] ?? '', DD: m[3] ?? '', HH24: m[4] ?? '00', MI: m[5] ?? '00', SS: m[6] ?? '00',
+  };
+  return format.replace(/YYYY|HH24|MM|DD|MI|SS/g, (tok) => parts[tok] ?? tok);
 }
 
 type SqlValue = string | number | bigint | null | Uint8Array;
@@ -71,6 +83,9 @@ type SqlValue = string | number | bigint | null | Uint8Array;
 export function registerNetSuiteFunctions(db: Database): void {
   db.function('TO_DATE', { deterministic: true }, (text: SqlValue, format: SqlValue) =>
     text === null ? null : toDate(String(text), String(format)),
+  );
+  db.function('TO_CHAR', { deterministic: true }, (value: SqlValue, format: SqlValue) =>
+    value === null ? null : toChar(String(value), String(format)),
   );
   db.function('NVL', { deterministic: true }, (a: SqlValue, b: SqlValue) => a ?? b);
   // SQLite cannot call a dotted function name; suiteql.ts rewrites BUILTIN.DF( to BUILTIN_DF(.

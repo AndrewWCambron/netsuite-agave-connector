@@ -9,3 +9,4 @@ coverage/
 mock-netsuite/seed/credentials.local.json
 .vitest/
 __MACOSX/
+.local/
