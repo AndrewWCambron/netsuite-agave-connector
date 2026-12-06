@@ -1,0 +1,150 @@
+# Field mapping: Agave ↔ NetSuite
+
+Agave field names come from Agave's Postman collection (`postman/AgaveAPI-2024-09-10.json`, request bodies). The collection has no response examples, so read-only fields marked **(verify)** should be checked against Agave's live API reference. NetSuite names are SuiteQL columns unless noted as a REST record field.
+
+## All objects
+
+| Agave | NetSuite | Notes |
+| --- | --- | --- |
+| `id` | — | UUIDv5 of `accountId:objectType:netsuiteId`. **(verify** that Agave returns `id`) |
+| `source_id` | `id` | NetSuite internal ID, as a string |
+| `source_create_time` | `datecreated` / `createddate` | UTC ISO. **(verify)** |
+| `source_update_time` | `lastmodifieddate` | UTC ISO; filterable |
+| `source_data` | whole row | Only with `Include-Source-Data: true` |
+| `filters[] {field, operator, value}` | `WHERE` | Operators: `=`, `!=`, `>`, `>=`, `<`, `<=`, `in`, `like` |
+| `order_by[] {field, dir}` | `ORDER BY` | |
+| `page`, `per_page` | `offset`, `limit` | `per_page` ≤ 1000 |
+
+## Vendors (`vendor`)
+
+| Agave | NetSuite | Notes |
+| --- | --- | --- |
+| `name` | `companyname` | Person vendors (`isperson = 'T'`): `firstname || ' ' || lastname` |
+| `alternate_name` | `entityid` | The vendor's code |
+| `email` | `email` | |
+| `phone` | `phone` | |
+| `fax` | `fax` | |
+| `website` | `url` | |
+| `tax_number` | `taxidnum` | Never logged |
+| `status` | `isinactive` | `'T'` → `Inactive`, else `Active` **(verify** field name) |
+| `address.street_1`, `street_2`, `city`, `state`, `postal_code`, `country` | `entityaddress.addr1`, `addr2`, `city`, `state`, `zip`, `country` | Join on the default billing address (`vendor.defaultbillingaddress`). No address → `address: null` |
+| bulk write `PATCH /vendors` `{creates[], updates[]}` | one REST call per record | Per-record results |
+
+Edge cases to test: person vendor, inactive vendor, vendor without address, update by `source_id:`.
+
+## Projects (`job`)
+
+| Agave | NetSuite | Notes |
+| --- | --- | --- |
+| `name` | `companyname` | |
+| `number` | `entityid` | |
+| `status` | `entitystatus` (display text) | Map to Agave values; inactive jobs → `Inactive` |
+| `type` | `jobtype` (display text) | |
+| `start_date` | `startdate` | Date only |
+| `completion_date` | `projectedenddate` | Falls back to `enddate` |
+| `amount` | — | **(verify)** Depends on how the account stores contract value; `null` in v1 |
+| `address.*` | `entityaddress` via `defaultbillingaddress` | |
+| `customer_id` **(verify)** | `parent` | Agave ID of the customer |
+
+## Cost codes and cost types
+
+Depends on `settings.costCodeDesign`. Default `custom_segment`:
+
+| Agave | NetSuite (custom segment) | Notes |
+| --- | --- | --- |
+| cost code `code` | `customrecord_<costCodeSegmentId>.name` (code part) | |
+| cost code `name` | segment value description | |
+| cost code `parent_id` | `parent` | Tiered codes |
+| cost type `code`, `name` | `customrecord_<costTypeSegmentId>` | Flat list, e.g. L, M, S, E, O |
+| line `cost_code_id` / `cost_type_id` | `transactionline.<costCodeSegmentId>` / `<costTypeSegmentId>` | |
+
+Other strategies: `other_charge_item` (items named `{project}-{code}.{type}`, `cost_code_id` derived from the line's item) and `project_task` (`projecttask` records). See `design-decisions.md`.
+
+## Ledger accounts and bank accounts (`account`)
+
+| Agave | NetSuite | Notes |
+| --- | --- | --- |
+| `name` | `acctnumber || ' ' || fullname` | |
+| `status` | `isinactive` | |
+| `type` | `accttype` | |
+| bank accounts | `account WHERE accttype = 'Bank'` | Read only |
+
+## Items (`item`)
+
+| Agave | NetSuite | Notes |
+| --- | --- | --- |
+| `name` | `itemid` | |
+| `type` | `itemtype` | `Service`, `OthCharge`, `NonInvtPart`, ... mapped to readable names |
+| `status` | `isinactive` | |
+| `description` | `purchasedescription` | |
+| `unit_cost` | `cost` | |
+| `expense_account_id`, `income_account_id`, `asset_account_id` | `expenseaccount`, `incomeaccount`, `assetaccount` | Agave IDs of ledger accounts |
+
+## Customers (`customer`) — after v1
+
+| Agave | NetSuite |
+| --- | --- |
+| `name`, `email`, `phone`, `website` | `companyname`, `email`, `phone`, `url` |
+| `addresses[]` | `entityaddress` |
+| `status`, `terms` | `isinactive`, `terms` |
+
+## AP invoices (`transaction WHERE type = 'VendBill'`, REST record `vendorBill`)
+
+| Agave | NetSuite | Notes |
+| --- | --- | --- |
+| `number` | `tranid` | REST: `tranId` |
+| `issue_date` | `trandate` | REST: `tranDate` |
+| `due_date` | `duedate` | REST: `dueDate` |
+| `description` | `memo` | |
+| `vendor_id` | `entity` | REST: `entity: { id }` |
+| `type` | `"Vendor Bill"` | `VendorCred` rows → `"Vendor Credit"` |
+| `total_amount` **(verify)** | `foreigntotal` | |
+| `status` **(verify)** | `status` | Open / Paid In Full / Pending Approval |
+| `contract {id, type}` | PO the bill was created from | **(verify)** via `transactionline.createdfrom`; `type` = `purchase_order` or `subcontract` |
+| `line_items[]` | `transactionline WHERE mainline = 'F'` | |
+
+### AP invoice line items
+
+| Agave | NetSuite | Notes |
+| --- | --- | --- |
+| `type` | item line → `ItemBasedExpenseLineDetail`; expense line → `AccountBasedExpenseLineDetail` | REST: `item.items[]` vs `expense.items[]` |
+| `amount` | `netamount` (sign flipped for bills) | REST: `amount` |
+| `quantity`, `unit_cost` | `quantity`, `rate` | Item lines only |
+| `description` | `memo` | REST: item `description`, expense `memo` |
+| `item_id` | `item` | Item lines |
+| `ledger_account_id` | `expenseaccount` | Expense lines. Collection also shows `account_id`; accept both on write |
+| `customer_id` | `entity` on the line (the job) | REST: `customer: { id }` |
+| `status` | `isbillable` | `Billable` / `NotBillable` |
+| `cost_code_id`, `cost_type_id` | segment columns | Per cost code design |
+| `contract.line_item_id` | `createdfrom` line | **(verify)** |
+
+**Retainage:** an `AccountBasedExpenseLineDetail` line with `ledger_account_id` = Retainage Payable and a negative `amount`. Release: a later bill with a positive line on the same account. Edge cases: bill with retainage, bill without, retainage on the wrong account (422), totals that don't add up (422).
+
+## AP payments (`transaction WHERE type = 'VendPymt'`)
+
+| Agave | NetSuite | Notes |
+| --- | --- | --- |
+| `number` | `tranid` | Check number |
+| `payment_date` | `trandate` | |
+| `total_amount` | `foreigntotal` | |
+| `description` | `memo` | |
+| `vendor_id` | `entity` | |
+| `bank_account_id` | `account` (main line) | |
+| `payment_method` | — | `Check` if `tranid` is set and `tobeprinted` or a check number exists, else `Electronic`. Overridable by setting |
+| line `ap_invoice_id` | `previoustransactionlinelink.previousdoc` where `nextdoc` = the payment | **(verify** join in a real account) |
+| line `total_amount` | applied amount | |
+| line `discount_taken_amount` | applied discount | |
+
+Edge cases: one payment applied to two bills, a voided payment.
+
+## Purchase orders and subcontracts (`transaction WHERE type = 'PurchOrd'`) — after v1
+
+| Agave | NetSuite |
+| --- | --- |
+| `number`, `name`, `description` | `tranid`, `memo`, `memo` |
+| `order_date`, `delivery_date` | `trandate`, `duedate` |
+| `vendor_id`, `project_id` | `entity`, line `entity` |
+| `status`, `terms` | `status`, `terms` |
+| line `item_id`, `description`, `quantity`, `unit_cost`, `unit_of_measure`, `amount` | `item`, `memo`, `quantity`, `rate`, `units`, `netamount` |
+
+Subcontracts = purchase orders with `customform = settings.subcontractFormId`.
