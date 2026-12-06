@@ -121,25 +121,29 @@ See `design-decisions.md`.
 | `due_date` | `duedate` | REST: `dueDate` |
 | `description` | `memo` | |
 | `vendor_id` | `entity` | REST: `entity: { id }` |
-| `type` | `"Vendor Bill"` | `VendorCred` rows → `"Vendor Credit"` |
-| `total_amount` **(verify)** | `foreigntotal` | |
-| `status` **(verify)** | `status` | Open / Paid In Full / Pending Approval |
-| `contract {id, type}` | PO the bill was created from | **(verify)** via `transactionline.createdfrom`; `type` = `purchase_order` or `subcontract` |
-| `line_items[]` | `transactionline WHERE mainline = 'F'` | |
+| `type` | `"Vendor Bill"` | `VendCred` rows → `"Vendor Credit"`; `/ap-invoices` returns both. Filter accepts either form |
+| `total_amount` **(verify)** | `foreigntotal` | Amount due: equals the sum of line amounts, including negative retainage |
+| `status` **(verify)** | `BUILTIN.DF(status)` | Open / Paid In Full / Pending Approval |
+| `contract {id, type}` | PO the bill was created from | `null` in v1. Later: **(verify)** via `transactionline.createdfrom`; `type` = `purchase_order` or `subcontract` |
+| `line_items[]` | `transactionline WHERE mainline = 'F' AND taxline = 'F'` | One lines query per page of invoices (`IN (...)`) |
 
 ### AP invoice line items
 
 | Agave | NetSuite | Notes |
 | --- | --- | --- |
+| `id` | — | UUIDv5 of `accountId:ap_invoice_line_item:<bill id>:<line id>` (line IDs repeat across bills) |
+| `source_id` | `transactionline.id` | Unique only within the bill: `/ap-invoices/{id}/line-items/source_id:2` |
+| `ap_invoice_id` | `transaction` | |
+| `number` | `linesequencenumber` | |
 | `type` | item line → `ItemBasedExpenseLineDetail`; expense line → `AccountBasedExpenseLineDetail` | REST: `item.items[]` vs `expense.items[]` |
-| `amount` | `netamount` (sign flipped for bills) | REST: `amount` |
+| `amount` | `netamount` (sign flipped for bills; kept for vendor credits **(verify)**) | REST: `amount` |
 | `quantity`, `unit_cost` | `quantity`, `rate` | Item lines only |
 | `description` | `memo` | REST: item `description`, expense `memo` |
 | `item_id` | `item` | Item lines |
 | `ledger_account_id` | `expenseaccount` | Expense lines. Collection also shows `account_id`; accept both on write |
-| `customer_id` | `entity` on the line (the job) | REST: `customer: { id }` |
+| `customer_id` | `entity` on the line (the job) | Agave ID of the **project** (resolves at `/projects`). REST: `customer: { id }` |
 | `status` | `isbillable` | `Billable` / `NotBillable` |
-| `cost_code_id`, `cost_type_id` | segment columns | Per cost code design |
+| `cost_code_id`, `cost_type_id` | segment columns | Cost code per design: segment column; the line's item if it is a cost-code item of the line's job; `projecttask` **(verify)**. Cost type: cost type segment column |
 | `contract.line_item_id` | `createdfrom` line | **(verify)** |
 
 **Retainage:** an `AccountBasedExpenseLineDetail` line with `ledger_account_id` = Retainage Payable and a negative `amount`. Release: a later bill with a positive line on the same account. Edge cases: bill with retainage, bill without, retainage on the wrong account (422), totals that don't add up (422).

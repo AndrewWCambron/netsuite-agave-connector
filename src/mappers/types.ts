@@ -46,6 +46,26 @@ export interface Mapper<Row, Agave> {
   listQuery(where: SuiteQLCondition[], order: SuiteQLOrder[], settings: AccountSettings): SuiteQLBuilder;
   byIdQuery(netsuiteId: string, settings: AccountSettings): SuiteQLBuilder;
   toAgave(row: Row, ctx: MapContext): Agave;
+  /** Line items embedded in each record (e.g. AP invoice line_items), fetched in one query per page. */
+  children?: ChildLines;
 }
 
-/** WritableMapper (M7/M8) and LineItemMapper (M6) are added with their first users. */
+/**
+ * Lines of a parent record. NetSuite line IDs are only unique within their transaction, so the
+ * line's "NetSuite ID" for Agave IDs and IdMap is `${parentId}:${lineId}`; source_id is the line ID.
+ */
+export interface LineItemMapper<Row, Agave> extends Mapper<Row, Agave> {
+  parentObjectType: ObjectType;
+  parentIdOf(row: Row): string;
+  /** Lines of these parents (≤ 1000), ordered by parent then line. */
+  linesQuery(parentNetsuiteIds: string[], settings: AccountSettings): SuiteQLBuilder;
+}
+
+export interface ChildLines {
+  /** Field on the parent's Agave object that holds the lines. */
+  field: string;
+  /** Built per request: line columns depend on settings (cost code design). */
+  mapperFor(settings: AccountSettings): LineItemMapper<unknown, unknown>;
+}
+
+/** WritableMapper (M7/M8) is added with its first user. */

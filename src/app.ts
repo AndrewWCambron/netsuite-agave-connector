@@ -7,6 +7,7 @@ import { errorHandler, notFoundHandler } from './middleware/errors.js';
 import { requestLogMiddleware } from './middleware/request-log.js';
 import type { NetSuiteCredentials } from './netsuite/auth.js';
 import { baseUrlFor, NetSuiteClient } from './netsuite/client.js';
+import { registerApInvoiceRoutes } from './routes/ap-invoices.js';
 import { registerBankAccountRoutes } from './routes/bank-accounts.js';
 import { registerCostCodeRoutes } from './routes/cost-codes.js';
 import { registerCostTypeRoutes } from './routes/cost-types.js';
@@ -62,6 +63,7 @@ export function createApp(deps: Deps): Hono<AppEnv> {
   registerLedgerAccountRoutes(app);
   registerBankAccountRoutes(app);
   registerItemRoutes(app);
+  registerApInvoiceRoutes(app);
 
   app.notFound(notFoundHandler);
   app.onError(errorHandler);

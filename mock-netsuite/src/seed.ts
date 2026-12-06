@@ -32,6 +32,8 @@ export const SEED_IDS = {
   costCodeItems: { first: 451, last: 455 },
   /** Project tasks (costCodeDesign = project_task); 701 and 704 are parents, 703 is Completed. */
   projectTasks: { first: 701, last: 705, parents: [701, 704], completed: 703 },
+  /** Vendor credit with one expense line (netamount keeps its sign on credits). */
+  vendorCredit: 1101,
 } as const;
 
 export interface SeedSummary {
@@ -45,6 +47,7 @@ export interface SeedSummary {
   projectTasks: number;
   costTypes: number;
   bills: number;
+  vendorCredits: number;
   payments: number;
 }
 
@@ -394,6 +397,14 @@ export function seed(db: Database, rngSeed = 20261206): SeedSummary {
       insertTask.run(id, title, project, parent, status, '2026-02-01 09:00:00', '2026-02-03 09:00:00');
     }
 
+    // A vendor credit (fixed values, no rng)
+    insertTxn.run(SEED_IDS.vendorCredit, 'VendCred', 'CR-1101', SEED_IDS.vendors.first, '2026-06-01', null, 'Credit for returned rebar',
+      250, 'Open', 'F', 'F', '2026-06-01 10:00:00', '2026-06-01 10:00:00');
+    insertLine.run(0, SEED_IDS.vendorCredit, 0, 'T', null, null, SEED_IDS.accounts.accountsPayable, SEED_IDS.vendors.first, null, null,
+      null, -250, 'F', null, null);
+    insertLine.run(1, SEED_IDS.vendorCredit, 1, 'F', null, SEED_IDS.accounts.jobCostMaterials, SEED_IDS.accounts.jobCostMaterials, 301,
+      'Returned rebar', null, null, 250, 'F', 507, SEED_IDS.costTypes.M);
+
     // A vendor that was deleted
     db.prepare(`INSERT INTO ns_deletedrecord (id, recordtype, name, deleteddate) VALUES (?, 'vendor', ?, ?)`)
       .run(SEED_IDS.deletedVendor, 'Westside Trucking', stamp(320));
@@ -409,6 +420,7 @@ export function seed(db: Database, rngSeed = 20261206): SeedSummary {
       projectTasks: tasks.length,
       costTypes: COST_TYPES.length,
       bills: SEED_IDS.bills.last - SEED_IDS.bills.first + 1,
+      vendorCredits: 1,
       payments: applications.length,
     };
     db.exec('COMMIT');
