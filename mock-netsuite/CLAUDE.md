@@ -12,6 +12,11 @@ A Hono app that imitates the parts of NetSuite's REST API the connector uses, so
 
 ## SQLite specifics (db.ts)
 
+- Uses Node's built-in `node:sqlite` (`DatabaseSync`).
+- Physical tables are named `ns_<table>` and carry a hidden `_written_at` (epoch ms) column. `openDb` creates a view per table under NetSuite's name; SuiteQL runs against the views, which drop `_written_at` and hide rows inside the visibility delay. Record endpoints and seed code use the `ns_` tables directly.
+- `toSqlite()` translates SuiteQL before running it: `BUILTIN.DF(` → `BUILTIN_DF(`, and the SQLite reserved word `transaction` is quoted. String literals and quoted identifiers are left alone. Quote `"transaction"` yourself in the mock's own SQL.
+- SuiteQL responses copy NetSuite: every value is a string, null columns are omitted from items, each item has `links: []`.
+
 - Table and column names copy NetSuite's analytics tables: `vendor`, `customer`, `job`, `account`, `item`, `transaction`, `transactionline`, `previoustransactionlinelink` (payment → bill links), `entityaddress`, `customrecord_cseg_cost_code`, `customrecord_cseg_cost_type`, `deletedrecord`.
 - Register SQLite functions for NetSuite/Oracle SQL used by the connector: `TO_DATE(text, format)` → ISO text, `NVL(a, b)`, `BUILTIN.DF(x)` → x.
 - Dates are stored as ISO text in the account time zone so comparisons work.

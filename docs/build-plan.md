@@ -6,7 +6,7 @@ Work top to bottom. Each milestone ends with something that runs. Tick a box onl
   Repo, `package.json` scripts from `CLAUDE.md`, strict `tsconfig.json`, ESLint, Vitest, Hono app with `GET /health`, `src/handler.ts`, CDK stack with API Gateway, the Lambda and the three DynamoDB tables.
   Done when: `npm run typecheck`, `npm run lint`, `npm test` pass; `npm run dev` serves `GET /health` → `{"status":"ok"}`; `npx cdk synth` succeeds.
 
-- [ ] **2. Mock NetSuite**
+- [x] **2. Mock NetSuite**
   `mock-netsuite/`: SQLite schema, deterministic seed, SuiteQL endpoint, record endpoints, NetSuite-style errors, signature check, chaos settings.
   Done when: a signed `POST /services/rest/query/v1/suiteql` with `SELECT id, companyname FROM vendor` returns the 25 seeded vendors in pages; a request without `Prefer: transient` gets 400; a bad signature gets 401.
 

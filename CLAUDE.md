@@ -27,7 +27,7 @@ Before saying a task is done: `npm run typecheck && npm run lint && npm test` al
 
 ## Stack
 
-Node.js 24, TypeScript strict mode, ES modules. Hono for routing (same app runs on Lambda and locally). zod for every request and response schema. AWS SDK v3. AWS CDK in TypeScript. Vitest. Newman. Mock NetSuite: Hono + better-sqlite3.
+Node.js 24, TypeScript strict mode, ES modules. Hono for routing (same app runs on Lambda and locally). zod for every request and response schema. AWS SDK v3. AWS CDK in TypeScript. Vitest. Newman. Mock NetSuite: Hono + `node:sqlite` (built into Node 24; no native build).
 
 ## Architecture in one paragraph
 

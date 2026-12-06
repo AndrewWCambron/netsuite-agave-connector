@@ -8,7 +8,7 @@ Milestone numbers (M1–M10) refer to `docs/build-plan.md`.
 
 | File | Purpose | M |
 | --- | --- | --- |
-| `package.json` | Scripts listed in `CLAUDE.md`; workspaces for `infra` (M1) and `mock-netsuite` (M2). `vite` listed explicitly (a required peer of Vitest 5) | 1 |
+| `package.json` | Scripts listed in `CLAUDE.md` (`dev` runs `scripts/dev.ts`); workspaces for `infra` (M1) and `mock-netsuite` (M2). `vite` listed explicitly (a required peer of Vitest 5) | 1 |
 | `package-lock.json` | Committed; created with npm 11 on Node 24 | 1 |
 | `.nvmrc` | `24` | 1 |
 | `cdk.json` | CDK app entry: `npx tsx infra/bin/app.ts` | 1 |
@@ -224,7 +224,7 @@ export function buildOpenApiDocument(): OpenAPIObject;     // from the zod schem
 
 ### NetSuite side
 
-**`src/netsuite/types.ts`** (M3+): row shapes as returned by SuiteQL (all values strings or null).
+**`src/netsuite/types.ts`** (M3+): row shapes as returned by SuiteQL. Values are strings; NetSuite omits null columns from items, so the client fills missing keys with null.
 ```ts
 export interface NsVendorRow { id: string; entityid: string; companyname: string | null; isperson: 'T' | 'F'; firstname: string | null; lastname: string | null; email: string | null; phone: string | null; fax: string | null; url: string | null; taxidnum: string | null; isinactive: 'T' | 'F'; datecreated: string; lastmodifieddate: string; addr1: string | null; addr2: string | null; city: string | null; state: string | null; zip: string | null; country: string | null; }
 export interface NsJobRow { … }
@@ -239,13 +239,16 @@ export interface NsDeletedRow { id: string; recordtype: string; deleteddate: str
 export interface SuiteQLPage<T> { items: T[]; hasMore: boolean; totalResults: number; offset: number; count: number; }
 ```
 
-**`src/netsuite/auth.ts`** (M3)
+**`src/netsuite/auth.ts`** (M2, built early because the mock verifies signatures with it)
 ```ts
 export interface NetSuiteCredentials { accountId: string; consumerKey: string; consumerSecret: string; tokenId: string; tokenSecret: string; }
 export interface SignInput { method: string; url: string; credentials: NetSuiteCredentials; nonce: string; timestamp: number; }
+export const SIGNATURE_METHOD = 'HMAC-SHA256';
 export function buildAuthorizationHeader(input: SignInput): string;
-export function signatureBaseString(method: string, url: string, oauthParams: Record<string, string>): string;
+export function signatureBaseString(method: string, url: string, oauthParams: Record<string, string>): string;  // query params of url included
 export function hmacSha256Base64(key: string, text: string): string;
+export function signingKey(credentials: Pick<NetSuiteCredentials, 'consumerSecret' | 'tokenSecret'>): string;
+export function oauthParamsFor(input: SignInput): Record<string, string>;
 export function percentEncode(s: string): string;          // RFC 3986
 ```
 
@@ -421,17 +424,18 @@ export function memoryIdempotencyStore(): IdempotencyStore;
 
 | File | Exports | M |
 | --- | --- | --- |
-| `mock-netsuite/src/server.ts` | `createMockApp(db: Database, opts: MockOptions): Hono`, `startMock(port?: number): Promise<void>` | 2 |
+| `mock-netsuite/package.json` | Workspace (`hono`, `@hono/node-server`) | 2 |
+| `mock-netsuite/src/server.ts` | `interface MockOptions { credentials; rate429; latencyMs; visibilityDelaySeconds; now?; random? }`, `createMockApp(db: Database, opts: MockOptions): Hono`, `startMock(port?: number): Promise<void>` (in-memory DB, seeded on start), `mockOptionsFromEnv(env?)`, `loadMockCredentials(path?)` | 2 |
 | `mock-netsuite/src/lambda.ts` | `handler` (for the deployed demo; copies the bundled SQLite file to `/tmp` on cold start) | 10 |
-| `mock-netsuite/src/db.ts` | `openDb(path?: string): Database`, `registerNetSuiteFunctions(db)` (`TO_DATE`, `NVL`, `BUILTIN.DF`) | 2 |
-| `mock-netsuite/src/schema.sql` | Tables: `vendor`, `customer`, `job`, `entityaddress`, `account`, `item`, `customrecord_cseg_cost_code`, `customrecord_cseg_cost_type`, `transaction`, `transactionline`, `previoustransactionlinelink`, `deletedrecord` | 2 |
-| `mock-netsuite/src/seed.ts` | `seed(db: Database, rngSeed?: number): SeedSummary` | 2 |
-| `mock-netsuite/src/routes/suiteql.ts` | `registerSuiteQLRoute(app, db, opts)`: `Prefer: transient` check, limit ≤ 1000, paging envelope, visibility delay | 2 |
-| `mock-netsuite/src/routes/records.ts` | `registerRecordRoutes(app, db)`: create (204 + Location, externalId uniqueness), get, patch for `vendor`, `vendorBill` | 2, 7 |
+| `mock-netsuite/src/db.ts` | `type Database` (`node:sqlite` `DatabaseSync`), `openDb(path?: string, visibility?: VisibilityOptions): Database` (schema + one view per `ns_` table), `registerNetSuiteFunctions(db)` (`TO_DATE`, `NVL`, `BUILTIN_DF`), `toSqlite(suiteql): string` (rewrites `BUILTIN.DF`, quotes `transaction`), `toDate(text, format)` | 2 |
+| `mock-netsuite/src/schema.sql` | Physical `ns_`-prefixed tables (views get NetSuite's names): `vendor`, `customer`, `job`, `entityaddress`, `account`, `item`, `customrecord_cseg_cost_code`, `customrecord_cseg_cost_type`, `transaction`, `transactionline`, `previoustransactionlinelink`, `deletedrecord` | 2 |
+| `mock-netsuite/src/seed.ts` | `seed(db: Database, rngSeed?: number): SeedSummary`, `SEED_IDS` (fixed IDs tests reference) | 2 |
+| `mock-netsuite/src/routes/suiteql.ts` | `registerSuiteQLRoute(app, db)`: `Prefer: transient` check, limit ≤ 1000, offset + limit ≤ 100,000, SELECT only, paging envelope with links (visibility delay is in the views) | 2 |
+| `mock-netsuite/src/routes/records.ts` | `registerRecordRoutes(app, db)`: get for `vendor`, `vendorBill` (`expandSubResources`) in M2; create (204 + Location, externalId uniqueness) and patch in M7 (M2 answers writes with 400) | 2, 7 |
 | `mock-netsuite/src/record-writers.ts` | `writeVendor(db, body, id?)`, `writeVendorBill(db, body)`: REST body → table rows | 7 |
-| `mock-netsuite/src/auth.ts` | `verifyOAuth(c, credentials): boolean` (independent check of the signature) | 2 |
-| `mock-netsuite/src/errors.ts` | `nsError(status, code, detail, path?)`: NetSuite-format error response | 2 |
-| `mock-netsuite/src/chaos.ts` | `chaosMiddleware(opts: MockOptions)`: random 429s, latency | 2 |
+| `mock-netsuite/src/auth.ts` | `verifyOAuth(c, credentials, nowSeconds?): boolean` (parses the header, rebuilds the base string from the received URL, constant-time compare; realm, keys, method and ±300 s timestamp checked) | 2 |
+| `mock-netsuite/src/errors.ts` | `nsError(c, status, code, detail, path?)`: NetSuite-format error response; `nsErrorBody(...)` | 2 |
+| `mock-netsuite/src/chaos.ts` | `chaosMiddleware(opts: ChaosOptions)`: random 429s (`CONCURRENCY_LIMIT_EXCEEDED`), latency | 2 |
 | `mock-netsuite/seed/credentials.json` | Test-only TBA credentials | 2 |
 
 ## infra/ (AWS CDK)
@@ -447,6 +451,7 @@ export function memoryIdempotencyStore(): IdempotencyStore;
 
 | File | Exports | M |
 | --- | --- | --- |
+| `scripts/dev.ts` | `npm run dev`: starts the mock (`MOCK_PORT`, default 4010) and the connector (`PORT`, default 3000) in one process | 2 |
 | `scripts/setup-account.ts` | CLI: creates an account (settings from `scripts/account.example.json`), stores a hashed token and client secret, writes credentials to the secret store, prints the headers to use. `--target local\|aws` | 4 |
 | `scripts/run-collection.ts` | Runs Newman with `postman/AgaveAPI-2024-09-10.json`, `postman/local.postman_environment.json` and the folder allow-list `postman/in-scope.json` | 10 |
 
@@ -458,7 +463,12 @@ export function memoryIdempotencyStore(): IdempotencyStore;
 | `test/unit/lib/logger.test.ts` | JSON lines, forbidden fields dropped | 1 |
 | `test/unit/middleware/errors.test.ts` | ApiError, ZodError, unknown error → error body | 1 |
 | `test/unit/routes/health.test.ts` | `GET /health`, 404 body | 1 |
-| `test/unit/netsuite/auth.test.ts` | Signature base string and signature against a known vector; query params included | 3 |
+| `test/unit/netsuite/auth.test.ts` | RFC 5849 base string vector, RFC 4231 HMAC-SHA256 vector, query params included, header format | 2 |
+| `test/unit/mock-netsuite/helpers.ts` | `createHarness()`: seeded in-memory mock + signed requests | 2 |
+| `test/unit/mock-netsuite/suiteql.test.ts` | M2 checks (25 vendors in pages, no `Prefer` → 400, bad signature → 401), value format, limits, functions, visibility delay, auth, chaos | 2 |
+| `test/unit/mock-netsuite/records.test.ts` | Vendor and bill GET, 404/400, writes rejected until M7 | 2 |
+| `test/unit/mock-netsuite/seed.test.ts` | Determinism and the documented seed facts | 2 |
+| `test/unit/mock-netsuite/db.test.ts` | `toDate`, `toSqlite` | 2 |
 | `test/unit/netsuite/suiteql.test.ts` | Escaping, injection attempts, date literals, builder output | 3 |
 | `test/unit/netsuite/retry.test.ts` | Retries 429/5xx, not 4xx; Retry-After; deadline | 3 |
 | `test/unit/agave/ids.test.ts` | `parseRawId`, UUIDv5 stability | 4 |
