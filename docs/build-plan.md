@@ -22,7 +22,7 @@ Work top to bottom. Each milestone ends with something that runs. Tick a box onl
   Cost codes and cost types (custom segment strategy first, the other two strategies behind the same interface), ledger accounts, bank accounts, items.
   Done when: e2e tests list each; tiered cost codes return `parent_id`; switching `costCodeDesign` in settings changes the source without code changes.
 
-- [ ] **6. AP invoices: read**
+- [x] **6. AP invoices: read**
   `GET /ap-invoices`, `/ap-invoices/{id}`, `/ap-invoices/{id}/line-items`, `/ap-invoices/{id}/line-items/{lineId}`. Item and expense lines, cost codes on lines, retainage lines.
   Done when: a seeded bill with retainage returns its negative retainage line on the Retainage Payable account and header totals that match.
 

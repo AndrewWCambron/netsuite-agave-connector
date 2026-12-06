@@ -187,6 +187,7 @@ CREATE TABLE IF NOT EXISTS ns_transactionline (
   isbillable TEXT NOT NULL DEFAULT 'F',
   cseg_cost_code INTEGER REFERENCES ns_customrecord_cseg_cost_code(id),
   cseg_cost_type INTEGER REFERENCES ns_customrecord_cseg_cost_type(id),
+  projecttask INTEGER REFERENCES ns_projecttask(id),
   createdfrom INTEGER,
   _written_at INTEGER NOT NULL DEFAULT 0,
   PRIMARY KEY ("transaction", id)

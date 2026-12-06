@@ -132,7 +132,7 @@ Each exports a function that registers its routes on the app.
 | `src/routes/ledger-accounts.ts` | `registerLedgerAccountRoutes(app)` | `GET /ledger-accounts`, `GET /ledger-accounts/:id` | 5 |
 | `src/routes/bank-accounts.ts` | `registerBankAccountRoutes(app)` | `GET /bank-accounts`, `GET /bank-accounts/:id` | 5 |
 | `src/routes/items.ts` | `registerItemRoutes(app)` | `GET /items`, `GET /items/:id` | 5 |
-| `src/routes/ap-invoices.ts` | `registerApInvoiceRoutes(app)` | `GET /ap-invoices`, `GET /ap-invoices/:id`, `POST /ap-invoices`, `GET /ap-invoices/:id/line-items`, `GET /ap-invoices/:id/line-items/:lineId` | 6, 7 |
+| `src/routes/ap-invoices.ts` | `registerApInvoiceRoutes(app)` | `GET /ap-invoices`, `GET /ap-invoices/:id`, `GET /ap-invoices/:id/line-items`, `GET /ap-invoices/:id/line-items/:lineId` (M6); `POST /ap-invoices` (M7) | 6, 7 |
 | `src/routes/ap-payments.ts` | `registerApPaymentRoutes(app)` | `GET /ap-payments`, `GET /ap-payments/:id`, `GET /ap-payments/:id/line-items` | 9 |
 | `src/routes/docs.ts` | `registerDocsRoutes(app)` | `GET /openapi.json`, `GET /docs` | 10 |
 
@@ -152,7 +152,10 @@ export async function showResource<R, A>(mapper: Mapper<R, A>, ctx: RequestConte
 export async function createResource<R, A, C>(mapper: WritableMapper<R, A, C>, ctx: RequestContext, body: C): Promise<A>;
 export async function updateResource<R, A, C, U>(mapper: WritableMapper<R, A, C, U>, ctx: RequestContext, rawId: string, body: U): Promise<A>;
 export async function bulkWriteResource<R, A, C, U>(mapper: WritableMapper<R, A, C, U>, ctx: RequestContext, body: BulkWriteBody<C, U>): Promise<BulkWriteResult<A>>;
-export async function listLineItems<R, A>(mapper: LineItemMapper<R, A>, ctx: RequestContext, parentRawId: string, query: ListQuery): Promise<A[]>;
+// M6: list/show also fill Mapper.children (e.g. line_items) with one lines query per page.
+export async function listLineItems<R, A>(parent: Mapper<R, A>, ctx: RequestContext, parentRawId: string, query: ListQuery): Promise<unknown[]>;   // 404 if parent missing
+export async function showLineItem<R, A>(parent: Mapper<R, A>, ctx: RequestContext, parentRawId: string, lineRawId: string): Promise<unknown>;
+// lineRawId: the line's Agave ID (404 if it belongs to another parent) or source_id:<line ID within the parent>
 ```
 
 **`src/services/references.ts`** (M7)
@@ -209,7 +212,7 @@ One file per resource, each exporting the response schema and (if writable) crea
 | `src/agave/schemas/cost-type.ts` | `CostType` | 5 |
 | `src/agave/schemas/ledger-account.ts` | `LedgerAccount`, `BankAccount` | 5 |
 | `src/agave/schemas/item.ts` | `Item` | 5 |
-| `src/agave/schemas/ap-invoice.ts` | `ApInvoice`, `ApInvoiceLineItem`, `ApInvoiceCreate`, `ApInvoiceLineItemCreate` | 6, 7 |
+| `src/agave/schemas/ap-invoice.ts` | `ApInvoice`, `ApInvoiceLineItem`, `AP_INVOICE_LINE_TYPES` (M6); `ApInvoiceCreate`, `ApInvoiceLineItemCreate` (M7) | 6, 7 |
 | `src/agave/schemas/ap-payment.ts` | `ApPayment`, `ApPaymentLineItem` | 9 |
 | `src/agave/schemas/errors.ts` | `ErrorBody` | 1 |
 | `src/agave/schemas/bulk.ts` | `BulkWriteBody<C, U>`, `BulkWriteResult<A>` | 8 |
@@ -261,8 +264,8 @@ export interface NsSegmentValueRow { id; name; description; parent; isinactive; 
 export interface NsCostCodeItemRow { id; itemid; displayname; project; projectnumber; isinactive; datecreated; lastmodifieddate }
 export interface NsProjectTaskRow { id; title; project; parent; status; datecreated; lastmodifieddate }
 export interface NsSegmentValueRow { … }
-export interface NsBillRow { … }
-export interface NsBillLineRow { … }
+export interface NsBillRow { id; type: 'VendBill' | 'VendCred'; tranid; entity; trandate; duedate; memo; foreigntotal; status; datecreated; lastmodifieddate }
+export interface NsBillLineRow { bill; billtype; id; linesequencenumber; item; expenseaccount; entity; memo; quantity; rate; netamount; isbillable; costcode; costtype; datecreated; lastmodifieddate }
 export interface NsPaymentRow { … }
 export interface NsPaymentApplyRow { … }
 export interface NsDeletedRow { id: string; recordtype: string; deleteddate: string; }
@@ -388,7 +391,9 @@ export interface Mapper<Row, Agave> {
   listQuery(where: SuiteQLCondition[], order: SuiteQLOrder[], settings: AccountSettings): SuiteQLBuilder;
   byIdQuery(netsuiteId: string, settings: AccountSettings): SuiteQLBuilder;
   toAgave(row: Row, ctx: MapContext): Agave;
+  children?: ChildLines;                              // M6: embedded lines, one query per page
 }
+export interface ChildLines { field: string; mapperFor(settings: AccountSettings): LineItemMapper<unknown, unknown>; }
 export interface WritableMapper<Row, Agave, Create, Update = Partial<Create>> extends Mapper<Row, Agave> {
   referencesOf(body: Create | Update): ReferenceRequest[];
   validate?(body: Create | Update, refs: ResolvedRefs, settings: AccountSettings): void;   // throws ApiError(422)
@@ -396,8 +401,10 @@ export interface WritableMapper<Row, Agave, Create, Update = Partial<Create>> ex
 }
 export interface LineItemMapper<Row, Agave> extends Mapper<Row, Agave> {
   parentObjectType: ObjectType;
-  linesQuery(parentNetsuiteId: string, settings: AccountSettings): SuiteQLBuilder;
+  parentIdOf(row: Row): string;
+  linesQuery(parentNetsuiteIds: string[], settings: AccountSettings): SuiteQLBuilder;   // ≤ 1000 parents
 }
+// Line "NetSuite IDs" (Agave ID input, IdMap, byIdQuery) are `${parentId}:${lineId}`; source_id is the line ID.
 export type ResolvedRefs = Map<string, string>;       // field path → NetSuite internal ID
 ```
 
@@ -424,10 +431,10 @@ export function copySourceData(target: Record<string, unknown>, sourceData: Reco
 | --- | --- | --- | --- |
 | `src/mappers/vendor.ts` | `vendorMapper: WritableMapper<NsVendorRow, Vendor, VendorCreate, VendorUpdate>` (`Mapper` until M8) | Joins default billing address; person vendors | 4, 8 |
 | `src/mappers/project.ts` | `projectMapper: Mapper<NsJobRow, Project>` | | 4 |
-| `src/mappers/cost-code.ts` | `costCodeMapper(settings): Mapper<unknown, CostCode>`, `costTypeMapper(settings): Mapper<unknown, CostType> \| null`, `interface CostCodeStrategy { design; costCodes; costTypes }`, `strategyFor(settings)`, `customSegmentStrategy(settings)`, `otherChargeItemStrategy()`, `projectTaskStrategy()`, `segmentCostTypeMapper(segmentId)`, `parseCostCodeItemName(itemid, projectNumber)`, `splitTaskTitle(title)` | Strategy picked per request from `costCodeDesign`; cost types always from the cost type segment | 5 |
+| `src/mappers/cost-code.ts` | `costCodeMapper(settings): Mapper<unknown, CostCode>`, `costTypeMapper(settings): Mapper<unknown, CostType> \| null`, `interface CostCodeStrategy { design; costCodes; costTypes; lineColumns }`, `interface LineCostColumns`, `lineCostColumns(settings)` (M6), `strategyFor(settings)`, `customSegmentStrategy(settings)`, `otherChargeItemStrategy()`, `projectTaskStrategy()`, `segmentCostTypeMapper(segmentId)`, `parseCostCodeItemName(itemid, projectNumber)`, `splitTaskTitle(title)` | Strategy picked per request from `costCodeDesign`; cost types always from the cost type segment | 5 |
 | `src/mappers/ledger-account.ts` | `ledgerAccountMapper`, `bankAccountMapper`, `ACCOUNT_TYPES` | Bank accounts = `accttype = 'Bank'`, own ID type | 5 |
 | `src/mappers/item.ts` | `itemMapper`, `ITEM_TYPES` | | 5 |
-| `src/mappers/ap-invoice.ts` | `apInvoiceMapper: WritableMapper<NsBillRow, ApInvoice, ApInvoiceCreate>`, `apInvoiceLineMapper: LineItemMapper<NsBillLineRow, ApInvoiceLineItem>` | Item vs expense lines; cost code columns from strategy | 6, 7 |
+| `src/mappers/ap-invoice.ts` | `apInvoiceMapper: WritableMapper<NsBillRow, ApInvoice, ApInvoiceCreate>` (`Mapper` until M7), `apInvoiceLineMapper(settings): LineItemMapper<NsBillLineRow, ApInvoiceLineItem>`, `lineAmount(row)`, `splitLineId(id)`, `BILL_TYPES` | Bills and vendor credits; item vs expense lines; cost code columns from strategy | 6, 7 |
 | `src/mappers/ap-payment.ts` | `apPaymentMapper`, `apPaymentLineMapper` | Payment method rule | 9 |
 
 **`src/mappers/retainage.ts`** (M6, M7)
@@ -501,7 +508,7 @@ export function memoryIdempotencyStore(): IdempotencyStore;
 | `mock-netsuite/src/lambda.ts` | `handler` (for the deployed demo; copies the bundled SQLite file to `/tmp` on cold start) | 10 |
 | `mock-netsuite/src/db.ts` | `type Database` (`node:sqlite` `DatabaseSync`), `openDb(path?: string, visibility?: VisibilityOptions): Database` (schema + one view per `ns_` table), `registerNetSuiteFunctions(db)` (`TO_DATE`, `NVL`, `BUILTIN_DF`), `toSqlite(suiteql): string` (rewrites `BUILTIN.DF`, quotes `transaction`), `toDate(text, format)` | 2 |
 | `mock-netsuite/src/schema.sql` | Physical `ns_`-prefixed tables (views get NetSuite's names): `vendor`, `customer`, `job`, `entityaddress`, `account`, `item`, `customrecord_cseg_cost_code`, `customrecord_cseg_cost_type`, `transaction`, `transactionline`, `previoustransactionlinelink`, `deletedrecord` | 2 |
-| `mock-netsuite/src/seed.ts` | `seed(db: Database, rngSeed?: number): SeedSummary`, `SEED_IDS` (fixed IDs tests reference; M5 adds `costCodeItems` 451–455 and `projectTasks` 701–705) | 2, 5 |
+| `mock-netsuite/src/seed.ts` | `seed(db: Database, rngSeed?: number): SeedSummary`, `SEED_IDS` (fixed IDs tests reference; M5 adds `costCodeItems` 451–455 and `projectTasks` 701–705; M6 adds `vendorCredit` 1101) | 2, 5, 6 |
 | `mock-netsuite/src/routes/suiteql.ts` | `registerSuiteQLRoute(app, db)`: `Prefer: transient` check, limit ≤ 1000, offset + limit ≤ 100,000, SELECT only, paging envelope with links (visibility delay is in the views) | 2 |
 | `mock-netsuite/src/routes/records.ts` | `registerRecordRoutes(app, db)`: get for `vendor`, `vendorBill` (`expandSubResources`) in M2; create (204 + Location, externalId uniqueness) and patch in M7 (M2 answers writes with 400) | 2, 7 |
 | `mock-netsuite/src/record-writers.ts` | `writeVendor(db, body, id?)`, `writeVendorBill(db, body)`: REST body → table rows | 7 |

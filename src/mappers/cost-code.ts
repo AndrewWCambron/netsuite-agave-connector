@@ -1,6 +1,6 @@
 import type { CostCode } from '../agave/schemas/cost-code.js';
 import type { CostType } from '../agave/schemas/cost-type.js';
-import { condition, escapeLiteral, expr, isNull, SuiteQLBuilder, type SuiteQLOrder } from '../netsuite/suiteql.js';
+import { condition, escapeLiteral, expr, isNull, SuiteQLBuilder, type SqlColumn, type SuiteQLOrder } from '../netsuite/suiteql.js';
 import type { NsCostCodeItemRow, NsProjectTaskRow, NsSegmentValueRow } from '../netsuite/types.js';
 import { baseFields, inactiveFromStatus, nullIfEmpty, refId, selectDateTime, statusFromInactive } from './shared.js';
 import type { AccountSettings, FilterFieldMap, Mapper } from './types.js';
@@ -14,6 +14,20 @@ export interface CostCodeStrategy {
   costCodes: Mapper<unknown, CostCode>;
   /** Cost types come from the cost type segment for every design; null when none is configured. */
   costTypes: Mapper<unknown, CostType> | null;
+  /** How transaction lines (alias tl) carry the cost code and cost type. */
+  lineColumns: LineCostColumns;
+}
+
+/**
+ * Select expressions `... AS costcode` / `... AS costtype`, the column cost_code_id filters use,
+ * and any joins the expressions need. All text comes from mapper code and validated settings.
+ */
+export interface LineCostColumns {
+  costCodeSelect: string;
+  costCodeColumn: SqlColumn;
+  costTypeSelect: string;
+  costTypeColumn: SqlColumn | null;
+  joins: Array<{ table: string; alias: string; on: string }>;
 }
 
 const SEGMENT_COLUMNS = ['id', 'name', 'description', 'parent', 'isinactive', 'datecreated', 'lastmodifieddate'] as const;
@@ -188,15 +202,47 @@ export function segmentCostTypeMapper(segmentId: string): Mapper<NsSegmentValueR
   };
 }
 
+/** Line columns for each design. Cost types always come from the cost type segment column. */
+export function lineCostColumns(settings: AccountSettings): LineCostColumns {
+  const typeSeg = settings.costTypeSegmentId;
+  const costType = typeSeg === null
+    ? { costTypeSelect: 'NULL AS costtype', costTypeColumn: null }
+    : { costTypeSelect: `tl.${typeSeg} AS costtype`, costTypeColumn: `tl.${typeSeg}` };
+  switch (settings.costCodeDesign) {
+    case 'custom_segment': {
+      const seg = settings.costCodeSegmentId;
+      if (seg === null) throw new Error('custom_segment cost codes need settings.costCodeSegmentId');
+      return { costCodeSelect: `tl.${seg} AS costcode`, costCodeColumn: `tl.${seg}`, ...costType, joins: [] };
+    }
+    case 'other_charge_item': {
+      // Same rule as otherChargeItemStrategy: an OthCharge item prefixed by a job number and '-'.
+      const isCostCodeItem = "ci.itemtype = 'OthCharge' AND cj.id IS NOT NULL AND SUBSTR(ci.itemid, LENGTH(cj.entityid) + 1, 1) = '-'";
+      return {
+        costCodeSelect: `CASE WHEN ${isCostCodeItem} THEN ci.id END AS costcode`,
+        costCodeColumn: expr(`CASE WHEN ${isCostCodeItem} THEN ci.id END`),
+        ...costType,
+        joins: [
+          { table: 'item', alias: 'ci', on: 'ci.id = tl.item' },
+          { table: 'job', alias: 'cj', on: 'SUBSTR(ci.itemid, 1, LENGTH(cj.entityid)) = cj.entityid AND tl.entity = cj.id' },
+        ],
+      };
+    }
+    case 'project_task':
+      // (verify) the transaction line's project task column in a real account.
+      return { costCodeSelect: 'tl.projecttask AS costcode', costCodeColumn: 'tl.projecttask', ...costType, joins: [] };
+  }
+}
+
 export function strategyFor(settings: AccountSettings): CostCodeStrategy {
   const costTypes = settings.costTypeSegmentId === null ? null : segmentCostTypeMapper(settings.costTypeSegmentId);
+  const lineColumns = lineCostColumns(settings);
   switch (settings.costCodeDesign) {
     case 'custom_segment':
-      return { design: 'custom_segment', costCodes: customSegmentStrategy(settings), costTypes };
+      return { design: 'custom_segment', costCodes: customSegmentStrategy(settings), costTypes, lineColumns };
     case 'other_charge_item':
-      return { design: 'other_charge_item', costCodes: otherChargeItemStrategy(), costTypes };
+      return { design: 'other_charge_item', costCodes: otherChargeItemStrategy(), costTypes, lineColumns };
     case 'project_task':
-      return { design: 'project_task', costCodes: projectTaskStrategy(), costTypes };
+      return { design: 'project_task', costCodes: projectTaskStrategy(), costTypes, lineColumns };
   }
 }
 

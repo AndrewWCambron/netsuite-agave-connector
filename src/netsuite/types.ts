@@ -113,6 +113,41 @@ export interface NsItemRow {
   lastmodifieddate: string;
 }
 
+/** transaction WHERE type IN ('VendBill', 'VendCred'). */
+export interface NsBillRow {
+  id: string;
+  type: 'VendBill' | 'VendCred';
+  tranid: string | null;
+  entity: string | null;
+  trandate: string | null;
+  duedate: string | null;
+  memo: string | null;
+  foreigntotal: string | null;
+  status: string | null;
+  datecreated: string;
+  lastmodifieddate: string;
+}
+
+/** transactionline of a bill or credit, with the strategy's cost code / cost type columns. */
+export interface NsBillLineRow {
+  bill: string;
+  billtype: 'VendBill' | 'VendCred';
+  id: string;
+  linesequencenumber: string | null;
+  item: string | null;
+  expenseaccount: string | null;
+  entity: string | null;
+  memo: string | null;
+  quantity: string | null;
+  rate: string | null;
+  netamount: string | null;
+  isbillable: 'T' | 'F';
+  costcode: string | null;
+  costtype: string | null;
+  datecreated: string;
+  lastmodifieddate: string;
+}
+
 /** NetSuite's deleted-records table. (verify column names in a real account) */
 export interface NsDeletedRow {
   id: string;
