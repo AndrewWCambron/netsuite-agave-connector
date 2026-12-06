@@ -44,7 +44,7 @@ export interface Deps {
   accounts: AccountStore;
   secrets: SecretStore;
   idMap: IdMapStore;
-  idempotency: IdempotencyStore;                       // added in M7
+  idempotency: IdempotencyStore;                       // M7
   netsuiteFactory: (account: Account, creds: NetSuiteCredentials, deadline: number) => NetSuiteClient;
   logger: Logger;
   now: () => Date;
@@ -149,7 +149,7 @@ Routes contain no mapping or NetSuite logic: validate with the schema, call a se
 // Appends deleted records (include_deleted=true) to the last page.
 export async function listResource<R, A>(mapper: Mapper<R, A>, ctx: RequestContext, query: ListQuery): Promise<Array<A | DeletedRecord>>;
 export async function showResource<R, A>(mapper: Mapper<R, A>, ctx: RequestContext, rawId: string): Promise<A>;
-export async function createResource<R, A, C>(mapper: WritableMapper<R, A, C>, ctx: RequestContext, body: C): Promise<A>;
+export async function createResource<R, A, C>(mapper: WritableMapper<R, A, C>, ctx: RequestContext, deps: IdempotencyDeps, path: string, body: C): Promise<{ item: A; replayed: boolean }>;   // M7
 export async function updateResource<R, A, C, U>(mapper: WritableMapper<R, A, C, U>, ctx: RequestContext, rawId: string, body: U): Promise<A>;
 export async function bulkWriteResource<R, A, C, U>(mapper: WritableMapper<R, A, C, U>, ctx: RequestContext, body: BulkWriteBody<C, U>): Promise<BulkWriteResult<A>>;
 // M6: list/show also fill Mapper.children (e.g. line_items) with one lines query per page.
@@ -160,17 +160,21 @@ export async function showLineItem<R, A>(parent: Mapper<R, A>, ctx: RequestConte
 
 **`src/services/references.ts`** (M7)
 ```ts
-export interface ReferenceRequest { objectType: ObjectType; rawId: string; field: string; }  // field = JSON path for the error message
 export async function resolveReferences(ctx: RequestContext, refs: ReferenceRequest[]): Promise<ResolvedRefs>;
-// Resolves all IDs in parallel; throws ApiError(422, 'missing_reference', 'vendor_id "…" not found') on the first missing one.
+// Resolves all IDs in parallel, then checks they exist with one SuiteQL query per target mapper (its own listQuery,
+// so its scoping applies). Throws ApiError(422, 'missing_reference', 'vendor_id "…" not found') on the first missing one.
 ```
 
 **`src/services/idempotency.ts`** (M7)
 ```ts
-export async function withIdempotency<T extends IdempotentResult>(
-  ctx: RequestContext, store: IdempotencyStore, key: string, requestHash: string, fn: () => Promise<T>,
-): Promise<T>;
-export function deriveIdempotencyKey(ctx: RequestContext, method: string, path: string, body: unknown): string;
+export const IDEMPOTENCY_TTL_SECONDS = 86400; export const STALE_CLAIM_MS = 60_000; export const IDEMPOTENCY_KEY_PATTERN;
+export interface IdempotencyDeps { store: IdempotencyStore; now: () => number; }
+export async function withIdempotency(
+  ctx: RequestContext, deps: IdempotencyDeps, key: string, requestHash: string,
+  fn: (attempt: { takeover: boolean }) => Promise<IdempotentResult>,          // takeover: look for an earlier create first
+): Promise<{ result: IdempotentResult; replayed: boolean }>;
+export function deriveIdempotencyKey(ctx: RequestContext, method: string, path: string, body: unknown): string;   // header (validated) or auto-<sha256>
+export function externalIdFor(key: string): string;                                                              // agave-<key>
 ```
 
 **`src/services/change-query.ts`** (M4)
@@ -253,6 +257,8 @@ export function buildOpenApiDocument(): OpenAPIObject;     // from the zod schem
 ```
 
 ### NetSuite side
+
+`NetSuiteClient.findByExternalId(type, externalId): Promise<{ id } | null>` (M7) reads `…/{type}/eid:<externalId>`; `isDuplicateRecord(err)` / `DUPLICATE_RECORD_CODE` in `src/netsuite/errors.ts` (M7).
 
 **`src/netsuite/types.ts`** (M3+): row shapes as returned by SuiteQL. Values are strings; NetSuite omits null columns from items, so the client fills missing keys with null. Mappers select dates with `TO_CHAR` so they arrive as ISO text in the account zone.
 ```ts
@@ -394,18 +400,22 @@ export interface Mapper<Row, Agave> {
   children?: ChildLines;                              // M6: embedded lines, one query per page
 }
 export interface ChildLines { field: string; mapperFor(settings: AccountSettings): LineItemMapper<unknown, unknown>; }
-export interface WritableMapper<Row, Agave, Create, Update = Partial<Create>> extends Mapper<Row, Agave> {
-  referencesOf(body: Create | Update): ReferenceRequest[];
-  validate?(body: Create | Update, refs: ResolvedRefs, settings: AccountSettings): void;   // throws ApiError(422)
-  toNetSuite(body: Create | Update, refs: ResolvedRefs, settings: AccountSettings): Record<string, unknown>;
+export interface WritableMapper<Row, Agave, Create> extends Mapper<Row, Agave> {   // M7; Update joins in M8
+  restRecordType: string;                                                                   // 'vendorBill'
+  referencesOf(body: Create, settings: AccountSettings): ReferenceRequest[];
+  validate?(body: Create, refs: ResolvedRefs, settings: AccountSettings): void;              // throws ApiError(422)
+  toNetSuite(body: Create, refs: ResolvedRefs, settings: AccountSettings): Record<string, unknown>;   // no externalId
+  fromRecord(record: Record<string, unknown>, ctx: MapContext, body: Create, refs: ResolvedRefs): Agave;   // REST read-back
 }
+export interface ReferenceRequest { field: string; rawId: string; target: Mapper<unknown, unknown>; }   // field = JSON path
+export interface ResolvedRef { netsuiteId: string; row: unknown; }
 export interface LineItemMapper<Row, Agave> extends Mapper<Row, Agave> {
   parentObjectType: ObjectType;
   parentIdOf(row: Row): string;
   linesQuery(parentNetsuiteIds: string[], settings: AccountSettings): SuiteQLBuilder;   // ≤ 1000 parents
 }
 // Line "NetSuite IDs" (Agave ID input, IdMap, byIdQuery) are `${parentId}:${lineId}`; source_id is the line ID.
-export type ResolvedRefs = Map<string, string>;       // field path → NetSuite internal ID
+export type ResolvedRefs = Map<string, ResolvedRef>;  // field path → NetSuite ID + the target row
 ```
 
 **`src/mappers/shared.ts`** (M4)
@@ -434,14 +444,15 @@ export function copySourceData(target: Record<string, unknown>, sourceData: Reco
 | `src/mappers/cost-code.ts` | `costCodeMapper(settings): Mapper<unknown, CostCode>`, `costTypeMapper(settings): Mapper<unknown, CostType> \| null`, `interface CostCodeStrategy { design; costCodes; costTypes; lineColumns }`, `interface LineCostColumns`, `lineCostColumns(settings)` (M6), `strategyFor(settings)`, `customSegmentStrategy(settings)`, `otherChargeItemStrategy()`, `projectTaskStrategy()`, `segmentCostTypeMapper(segmentId)`, `parseCostCodeItemName(itemid, projectNumber)`, `splitTaskTitle(title)` | Strategy picked per request from `costCodeDesign`; cost types always from the cost type segment | 5 |
 | `src/mappers/ledger-account.ts` | `ledgerAccountMapper`, `bankAccountMapper`, `ACCOUNT_TYPES` | Bank accounts = `accttype = 'Bank'`, own ID type | 5 |
 | `src/mappers/item.ts` | `itemMapper`, `ITEM_TYPES` | | 5 |
-| `src/mappers/ap-invoice.ts` | `apInvoiceMapper: WritableMapper<NsBillRow, ApInvoice, ApInvoiceCreate>` (`Mapper` until M7), `apInvoiceLineMapper(settings): LineItemMapper<NsBillLineRow, ApInvoiceLineItem>`, `lineAmount(row)`, `splitLineId(id)`, `BILL_TYPES` | Bills and vendor credits; item vs expense lines; cost code columns from strategy | 6, 7 |
+| `src/mappers/ap-invoice.ts` | `apInvoiceMapper: WritableMapper<NsBillRow, ApInvoice, ApInvoiceCreate>` (`Mapper` until M7), `apInvoiceLineMapper(settings): LineItemMapper<NsBillLineRow, ApInvoiceLineItem>`, `lineAmount(row)`, `splitLineId(id)`, `BILL_TYPES` (M6); `apInvoiceReferences`, `validateApInvoice`, `apInvoiceToNetSuite`, `apInvoiceFromRecord`, `lineTypeOf`, `expenseAccountOf`, `restDateTime` (M7) | Bills and vendor credits; item vs expense lines; cost code columns from strategy | 6, 7 |
 | `src/mappers/ap-payment.ts` | `apPaymentMapper`, `apPaymentLineMapper` | Payment method rule | 9 |
 
 **`src/mappers/retainage.ts`** (M6, M7)
 ```ts
 export function isRetainageLine(line: { type: string; ledger_account_id?: string | null }, retainageAgaveAccountId: string): boolean;
-export function validateRetainage(lines: ApInvoiceLineItemCreate[], refs: ResolvedRefs, settings: AccountSettings): void;  // 422 invalid_retainage
-export function validateTotals(header: { total_amount?: string }, lines: { amount: string }[]): void;                        // 422 totals_mismatch
+export interface RetainageCheckLine { index: number; amount: string; type: LineType; accountNetsuiteId: string | null; }
+export function validateRetainage(lines: RetainageCheckLine[], retainageAccountId: string): void;   // 422 invalid_retainage
+export function validateTotals(totalAmount: string | null | undefined, amounts: string[]): void;   // 422 totals_mismatch
 ```
 
 ### Store (DynamoDB, Secrets Manager)
@@ -477,15 +488,17 @@ export function memoryIdMapStore(): IdMapStore & { size(): number };
 **`src/store/idempotency.ts`** (M7)
 ```ts
 export type IdempotencyStatus = 'in_progress' | 'done' | 'failed';
-export interface IdempotencyRecord { pk: string; status: IdempotencyStatus; requestHash: string; result?: IdempotentResult; error?: ErrorBody; expiresAt: number; }
-export interface IdempotentResult { agaveId: string; netsuiteId: string; lineIds?: Array<{ agaveId: string; netsuiteId: string }>; }
+export interface IdempotencyRecord { pk: string; status: IdempotencyStatus; requestHash: string; claimedAt: number; result?: IdempotentResult; error?: ErrorBody['error']; expiresAt: number; }
+export interface IdempotentResult { agaveId: string; netsuiteId: string; }   // line IDs are recomputed (UUIDv5) on read-back
+export type ClaimResult = { claimed: true; takeover: boolean } | { claimed: false; existing: IdempotencyRecord };
 export interface IdempotencyStore {
-  claim(pk: string, requestHash: string, ttlSeconds: number): Promise<{ claimed: true } | { claimed: false; existing: IdempotencyRecord }>;
+  // Free, expired, or same request that failed / went stale → claimed (takeover when a record was replaced).
+  claim(pk: string, requestHash: string, opts: { now: number; ttlSeconds: number; staleBefore: number }): Promise<ClaimResult>;
   complete(pk: string, result: IdempotentResult): Promise<void>;
-  fail(pk: string, error: ErrorBody): Promise<void>;
+  fail(pk: string, error: ErrorBody['error']): Promise<void>;
 }
-export function dynamoIdempotencyStore(doc: DynamoDBDocumentClient, table: string): IdempotencyStore;   // ConditionExpression attribute_not_exists(pk)
-export function memoryIdempotencyStore(): IdempotencyStore;
+export function dynamoIdempotencyStore(doc: DynamoDBDocumentClient, table: string): IdempotencyStore;   // conditional put, ReturnValues ALL_OLD
+export function memoryIdempotencyStore(): IdempotencyStore & { records: Map<string, IdempotencyRecord> };
 ```
 
 **`src/store/json-file.ts`** (M4): `readJsonFile<T>(path, fallback)`, `writeJsonFile(path, value)` (atomic, mode 600) for the local stores.
@@ -510,8 +523,8 @@ export function memoryIdempotencyStore(): IdempotencyStore;
 | `mock-netsuite/src/schema.sql` | Physical `ns_`-prefixed tables (views get NetSuite's names): `vendor`, `customer`, `job`, `entityaddress`, `account`, `item`, `customrecord_cseg_cost_code`, `customrecord_cseg_cost_type`, `transaction`, `transactionline`, `previoustransactionlinelink`, `deletedrecord` | 2 |
 | `mock-netsuite/src/seed.ts` | `seed(db: Database, rngSeed?: number): SeedSummary`, `SEED_IDS` (fixed IDs tests reference; M5 adds `costCodeItems` 451–455 and `projectTasks` 701–705; M6 adds `vendorCredit` 1101) | 2, 5, 6 |
 | `mock-netsuite/src/routes/suiteql.ts` | `registerSuiteQLRoute(app, db)`: `Prefer: transient` check, limit ≤ 1000, offset + limit ≤ 100,000, SELECT only, paging envelope with links (visibility delay is in the views) | 2 |
-| `mock-netsuite/src/routes/records.ts` | `registerRecordRoutes(app, db)`: get for `vendor`, `vendorBill` (`expandSubResources`) in M2; create (204 + Location, externalId uniqueness) and patch in M7 (M2 answers writes with 400) | 2, 7 |
-| `mock-netsuite/src/record-writers.ts` | `writeVendor(db, body, id?)`, `writeVendorBill(db, body)`: REST body → table rows | 7 |
+| `mock-netsuite/src/routes/records.ts` | `registerRecordRoutes(app, db, now?)`: get for `vendor`, `vendorBill` (`expandSubResources`, `eid:<externalId>`, ISO datetimes) in M2/M7; create `vendorBill` (204 + Location, duplicate externalId → 400 `DUP_RCRD`) in M7; vendor create and patch in M8 | 2, 7, 8 |
+| `mock-netsuite/src/record-writers.ts` | `writeVendorBill(db, body, now)` (M7), `writeVendor(db, body, id?)` (M8): REST body → table rows; `idByExternalId`, `MockRecordError`, `MOCK_TIME_ZONE` | 7, 8 |
 | `mock-netsuite/src/auth.ts` | `verifyOAuth(c, credentials, nowSeconds?): boolean` (parses the header, rebuilds the base string from the received URL, constant-time compare; realm, keys, method and ±300 s timestamp checked) | 2 |
 | `mock-netsuite/src/errors.ts` | `nsError(c, status, code, detail, path?)`: NetSuite-format error response; `nsErrorBody(...)` | 2 |
 | `mock-netsuite/src/chaos.ts` | `chaosMiddleware(opts: ChaosOptions)`: random 429s (`CONCURRENCY_LIMIT_EXCEEDED`), latency | 2 |
@@ -562,15 +575,17 @@ export function memoryIdempotencyStore(): IdempotencyStore;
 | `test/unit/lambda-event.test.ts` | `liftGetBody` | 4 |
 | `test/unit/lib/hash.test.ts` | Hash helpers | 4 |
 | `test/unit/mappers/*.test.ts` | One per mapper: fixtures + edge cases from `docs/field-mapping.md` | 4–9 |
-| `test/unit/mappers/retainage.test.ts` | Valid retainage, wrong account, positive amount, totals mismatch | 7 |
+| `test/unit/mappers/retainage.test.ts` | Valid retainage, wrong account, release, retainage > bill, totals mismatch | 6, 7 |
+| `test/unit/services/idempotency.test.ts` | Replay, conflict, 409, failed/stale takeover, TTL, key derivation | 7 |
+| `test/unit/store/idempotency.test.ts` | DynamoDB store commands against a fake document client | 7 |
 | `test/unit/lib/money.test.ts` | Cents arithmetic, rounding, negative values | 6 |
 | `test/e2e/setup.ts` | `startStack(opts?)`: mock + connector on random ports with memory stores and one account (`opts.settings` overrides its settings); `call`/`json` helpers (GET bodies via node:http) | 4 |
 | `test/e2e/vendors.test.ts` | List, show by both ID forms, filters (body, `filters[]`, plain params), paging, auth 401s, logging, bulk write (M8) | 4, 8 |
 | `test/e2e/projects.test.ts` | List, show by both ID forms, status/date/customer filters | 4 |
 | `test/e2e/reference-data.test.ts` | Cost codes (tiers, `parent_id`), cost types, ledger and bank accounts, items; one stack per `costCodeDesign` | 5 |
-| `test/e2e/ap-invoices.test.ts` | Read with retainage; create; duplicate create → one bill; missing vendor → 422 | 6, 7 |
+| `test/e2e/ap-invoices.test.ts` | Read with retainage; create; duplicate / concurrent / crashed creates → one bill; 409; missing references → 422; wrong retainage account → 422; other cost code designs | 6, 7 |
 | `test/e2e/change-queries.test.ts` | Visibility delay + overlap returns late records; deleted records | 4 |
-| `test/e2e/resilience.test.ts` | `MOCK_429_RATE=0.3` still succeeds; NetSuite 400 passes `source_error` through | 3, 7 |
+| `test/e2e/resilience.test.ts` | 30% 429s (seeded) still succeed with one bill per key; NetSuite 400 passes `source_error` through and frees the key | 7 |
 
 ## postman/
 

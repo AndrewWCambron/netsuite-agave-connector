@@ -2,7 +2,12 @@ import { parseRawId, resolveId } from '../agave/ids.js';
 import { filtersToWhere, orderByToSql, toLimitOffset } from '../agave/filters.js';
 import type { DeletedRecord, ListQuery } from '../agave/schemas/common.js';
 import type { RequestContext } from '../context.js';
-import type { LineItemMapper, MapContext, Mapper } from '../mappers/types.js';
+import type { LineItemMapper, MapContext, Mapper, WritableMapper } from '../mappers/types.js';
+import { stableJsonHash } from '../lib/hash.js';
+import { isDuplicateRecord } from '../netsuite/errors.js';
+import type { IdempotentResult } from '../store/idempotency.js';
+import { deriveIdempotencyKey, externalIdFor, withIdempotency, type IdempotencyDeps } from './idempotency.js';
+import { resolveReferences } from './references.js';
 import { MAX_PER_PAGE } from '../agave/schemas/common.js';
 import { ApiError } from '../middleware/errors.js';
 import { applyOverlap, changeQuerySince, listDeleted } from './change-query.js';
@@ -110,4 +115,49 @@ export async function showLineItem<R, A>(parent: Mapper<R, A>, ctx: RequestConte
   const item = lm.toAgave(row, mapContext(ctx));
   await ctx.ids.flush();
   return item;
+}
+
+/**
+ * Create (docs/architecture.md, write workflow): resolve references → validate → claim the
+ * idempotency key → create with externalId agave-<key> → read back through REST. Nothing is
+ * written to NetSuite until every reference exists and every rule passes.
+ */
+export async function createResource<R, A, C>(
+  mapper: WritableMapper<R, A, C>,
+  ctx: RequestContext,
+  deps: IdempotencyDeps,
+  path: string,
+  body: C,
+): Promise<{ item: A; replayed: boolean }> {
+  const refs = await resolveReferences(ctx, mapper.referencesOf(body, ctx.settings));
+  mapper.validate?.(body, refs, ctx.settings);
+
+  const key = deriveIdempotencyKey(ctx, 'POST', path, body);
+  const externalId = externalIdFor(key);
+  const type = mapper.restRecordType;
+  const done = (netsuiteId: string): IdempotentResult => ({ netsuiteId, agaveId: ctx.ids.agaveId(mapper.objectType, netsuiteId) as string });
+
+  const { result, replayed } = await withIdempotency(ctx, deps, key, stableJsonHash({ path, body }), async ({ takeover }) => {
+    // An earlier attempt may have created the record and died before marking the key done.
+    if (takeover) {
+      const found = await ctx.netsuite.findByExternalId(type, externalId);
+      if (found) return done(found.id);
+    }
+    try {
+      const { id } = await ctx.netsuite.createRecord(type, { ...mapper.toNetSuite(body, refs, ctx.settings), externalId });
+      return done(id);
+    } catch (err) {
+      // A retried POST whose first try went through: NetSuite rejects the repeated externalId.
+      if (isDuplicateRecord(err)) {
+        const found = await ctx.netsuite.findByExternalId(type, externalId);
+        if (found) return done(found.id);
+      }
+      throw err;
+    }
+  });
+
+  const record = await ctx.netsuite.getRecord<Record<string, unknown>>(type, result.netsuiteId, { expandSubResources: true });
+  const item = mapper.fromRecord(record, mapContext(ctx), body, refs);
+  await ctx.ids.flush();
+  return { item, replayed };
 }

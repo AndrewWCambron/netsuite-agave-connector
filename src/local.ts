@@ -6,6 +6,7 @@ import { loadConfig } from './config.js';
 import { createLogger } from './lib/logger.js';
 import { fileAccountStore } from './store/accounts.js';
 import { memoryIdMapStore } from './store/id-map.js';
+import { memoryIdempotencyStore } from './store/idempotency.js';
 import { fileSecretStore } from './store/secrets.js';
 
 /** Where `npm run setup-account -- --target local` writes accounts and NetSuite credentials. */
@@ -27,6 +28,7 @@ export async function startLocal(port = Number(process.env.PORT ?? 3000)): Promi
     accounts: fileAccountStore(LOCAL_ACCOUNTS_FILE),
     secrets: fileSecretStore(LOCAL_SECRETS_FILE),
     idMap: memoryIdMapStore(),
+    idempotency: memoryIdempotencyStore(),
     netsuiteFactory: netsuiteFactoryFor(config, logger),
     now: () => new Date(),
   });

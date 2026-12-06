@@ -7,8 +7,8 @@ Everything that knows NetSuite's HTTP API lives here. Nothing outside this folde
 | Purpose | Method and path | Notes |
 | --- | --- | --- |
 | Reads | `POST /services/rest/query/v1/suiteql?limit=&offset=` | Body `{ "q": "<SuiteQL>" }`. Header `Prefer: transient` is required. Response: `items`, `hasMore`, `totalResults`, `count`, `offset`. |
-| Get one record | `GET /services/rest/record/v1/{type}/{id}` | Use for full write-back responses only; lists use SuiteQL. |
-| Create | `POST /services/rest/record/v1/{type}` | Returns **204** and a `Location` header ending in the new internal ID. |
+| Get one record | `GET /services/rest/record/v1/{type}/{id}` | Use for full write-back responses only; lists use SuiteQL. `{id}` may be `eid:<externalId>` (`findByExternalId`); REST sees new records immediately, SuiteQL may not. |
+| Create | `POST /services/rest/record/v1/{type}` | Returns **204** and a `Location` header ending in the new internal ID. A repeated `externalId` → 400 `DUP_RCRD` (**verify** the code); `isDuplicateRecord(err)`. |
 | Update | `PATCH /services/rest/record/v1/{type}/{id}` | Returns 204. |
 
 Base URL: `https://<account-id>.suitetalk.api.netsuite.com` (account ID lowercased, `_` → `-`). Locally and in the deployed demo it is the mock server, set by `NETSUITE_BASE_URL_OVERRIDE`.

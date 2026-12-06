@@ -74,7 +74,7 @@ export function createMockApp(db: Database, opts: MockOptions): Hono {
   }));
 
   registerSuiteQLRoute(app, db);
-  registerRecordRoutes(app, db);
+  registerRecordRoutes(app, db, now);
 
   app.notFound((c) => nsError(c, 404, 'NONEXISTENT_ID', `No resource at ${c.req.method} ${c.req.path}.`));
   app.onError((err, c) => nsError(c, 500, 'UNEXPECTED_ERROR', `An unexpected error occurred: ${err.message}`));

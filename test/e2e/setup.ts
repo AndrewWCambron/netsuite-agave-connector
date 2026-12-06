@@ -12,6 +12,7 @@ import { createLogger } from '../../src/lib/logger.js';
 import type { AccountSettings } from '../../src/mappers/types.js';
 import { memoryAccountStore } from '../../src/store/accounts.js';
 import { memoryIdMapStore } from '../../src/store/id-map.js';
+import { memoryIdempotencyStore } from '../../src/store/idempotency.js';
 import { memorySecretStore } from '../../src/store/secrets.js';
 
 export const ACCOUNT_ID = 'acct_e2e';
@@ -40,6 +41,7 @@ export interface Stack {
   mockUrl: string;
   db: Database;
   logs: string[];
+  idempotency: ReturnType<typeof memoryIdempotencyStore>;
   agaveId(objectType: ObjectType, netsuiteId: string): string;
   /** GET/POST to the connector with the account's headers (override or drop any with `headers`). */
   call(path: string, init?: { method?: string; body?: unknown; headers?: Record<string, string | null> }): Promise<Response>;
@@ -87,6 +89,7 @@ export async function startStack(opts: {
   const config = loadConfig({ STAGE: 'local', NETSUITE_BASE_URL_OVERRIDE: mock.url, ...opts.env });
   const logger = createLogger({}, (l) => logs.push(l));
   const secretArn = `local:netsuite/${ACCOUNT_ID}`;
+  const idempotency = memoryIdempotencyStore();
   const app = createApp({
     config,
     logger,
@@ -102,6 +105,7 @@ export async function startStack(opts: {
     }),
     secrets: memorySecretStore({ [secretArn]: credentials }),
     idMap: memoryIdMapStore(),
+    idempotency,
     netsuiteFactory: netsuiteFactoryFor(config, logger),
     now: () => new Date(),
   });
@@ -127,6 +131,7 @@ export async function startStack(opts: {
     mockUrl: mock.url,
     db,
     logs,
+    idempotency,
     agaveId: (objectType, netsuiteId) => toAgaveId(ACCOUNT_ID, objectType, netsuiteId),
     call,
     async json<T>(path: string, init?: Parameters<Stack['call']>[1]) {
