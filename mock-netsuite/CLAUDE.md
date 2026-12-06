@@ -1,0 +1,29 @@
+# mock-netsuite: local stand-in for NetSuite
+
+A Hono app that imitates the parts of NetSuite's REST API the connector uses, so the project runs without a NetSuite account. It must behave like NetSuite closely enough that switching `NETSUITE_BASE_URL_OVERRIDE` to a real account would need no code changes in the connector.
+
+## Must match NetSuite
+
+- `POST /services/rest/query/v1/suiteql` runs the query **for real** against SQLite. Reject requests without `Prefer: transient` (400). Enforce `limit` ≤ 1000. Return `{ links, count, hasMore, items, offset, totalResults }`.
+- `POST /services/rest/record/v1/{type}` returns **204** with `Location: <base>/services/rest/record/v1/{type}/{id}`. Reject a duplicate `externalId` for the same type with 400 and an `o:errorDetails` entry.
+- `GET` and `PATCH /services/rest/record/v1/{type}/{id}` as NetSuite does (404 when missing).
+- Verify the OAuth 1.0a HMAC-SHA256 signature using the credentials in `seed/credentials.json`; 401 if it doesn't match. Reuse the connector's signing code to build the expected signature, but compare independently.
+- Error bodies use NetSuite's format (see `src/netsuite/CLAUDE.md`).
+
+## SQLite specifics (db.ts)
+
+- Table and column names copy NetSuite's analytics tables: `vendor`, `customer`, `job`, `account`, `item`, `transaction`, `transactionline`, `previoustransactionlinelink` (payment → bill links), `entityaddress`, `customrecord_cseg_cost_code`, `customrecord_cseg_cost_type`, `deletedrecord`.
+- Register SQLite functions for NetSuite/Oracle SQL used by the connector: `TO_DATE(text, format)` → ISO text, `NVL(a, b)`, `BUILTIN.DF(x)` → x.
+- Dates are stored as ISO text in the account time zone so comparisons work.
+- Creating a record writes `datecreated` and `lastmodifieddate`.
+
+## Chaos settings (chaos.ts)
+
+Controlled by env vars so tests can turn them on:
+- `MOCK_429_RATE` (0 to 1): share of requests answered with 429.
+- `MOCK_LATENCY_MS`: added delay.
+- `MOCK_VISIBILITY_DELAY_SECONDS`: a written record does not appear in SuiteQL results until this many seconds after its `lastmodifieddate`. Proves the connector's overlap window.
+
+## Seed data (seed.ts)
+
+Deterministic (fixed seed): 25 vendors (3 are persons, 2 inactive, some without addresses), 6 jobs with customers, a two-tier cost code segment (divisions → codes), cost types L/M/S/E/O, a chart of accounts including `2050 Retainage Payable` and job cost accounts, 15 vendor bills (some with retainage lines), 8 payments applied to bills. Keep IDs stable so tests can reference them.

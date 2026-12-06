@@ -1,0 +1,481 @@
+# File plan
+
+Every file in the repo and what it exports. Signatures are the contract; bodies are up to the implementer. Keep this file in sync when adding or renaming files or exported functions.
+
+Milestone numbers (M1–M10) refer to `docs/build-plan.md`.
+
+## Root
+
+| File | Purpose | M |
+| --- | --- | --- |
+| `package.json` | Scripts listed in `CLAUDE.md`; workspaces for `infra` (M1) and `mock-netsuite` (M2). `vite` listed explicitly (a required peer of Vitest 5) | 1 |
+| `package-lock.json` | Committed; created with npm 11 on Node 24 | 1 |
+| `.nvmrc` | `24` | 1 |
+| `cdk.json` | CDK app entry: `npx tsx infra/bin/app.ts` | 1 |
+| `.gitignore` | `node_modules`, `cdk.out`, `.env*` (except `.env.example`), local credentials | 1 |
+| `tsconfig.json` | `strict`, `noUncheckedIndexedAccess`, `module: NodeNext`, `target: ES2022` | 1 |
+| `eslint.config.js` | typescript-eslint recommended + `no-floating-promises` | 1 |
+| `vitest.config.ts` | `test/unit/**` default, `test/e2e/**` via `--project e2e` | 1 |
+| `.env.example` | Variables in `src/config.ts` with local defaults | 1 |
+| `.github/workflows/ci.yml` | typecheck, lint, unit, e2e, Newman on push and PR | 10 |
+| `CLAUDE.md`, `README.md`, `docs/*` | Steering and documentation | — |
+
+## src/ — the connector
+
+### Entry and app
+
+**`src/handler.ts`** (M1): Lambda entry. Creates real dependencies once per cold start. Event types come from `@hono/aws-lambda` (its `LambdaEvent` is not assignable from `@types/aws-lambda`'s event).
+```ts
+export const handler: (event: LambdaEvent, context: LambdaContext) => Promise<APIGatewayProxyResult>;
+```
+
+**`src/local.ts`** (M1): runs the same app on Node for `npm run dev`, with local fakes for DynamoDB and Secrets Manager.
+```ts
+export async function startLocal(port?: number): Promise<void>;
+```
+
+**`src/app.ts`** (M1): builds the Hono app; registers middleware and every route file. In M1, `Deps` is only `{ config, logger, now }` and a temporary `AppEnv = { Variables: { deps: Deps } }` lives here; M4 adds the remaining fields below and moves `AppEnv` to `src/context.ts`.
+```ts
+export interface Deps {
+  config: Config;
+  accounts: AccountStore;
+  secrets: SecretStore;
+  idMap: IdMapStore;
+  idempotency: IdempotencyStore;
+  netsuiteFactory: (account: Account, creds: NetSuiteCredentials) => NetSuiteClient;
+  logger: Logger;
+  now: () => Date;
+}
+export function createApp(deps: Deps): Hono<AppEnv>;
+```
+
+**`src/config.ts`** (M1)
+```ts
+export interface Config {
+  stage: 'local' | 'dev' | 'prod';
+  idMapTable: string;
+  idempotencyTable: string;
+  accountsTable: string;
+  netsuiteBaseUrlOverride: string | null;
+  changeQueryOverlapMinutes: number;   // default 5
+  requestBudgetMs: number;             // default 25000
+  netsuiteMaxConcurrency: number;      // default 4
+  supportedApiVersions: string[];      // ['2021-11-21']
+}
+export function loadConfig(env?: NodeJS.ProcessEnv): Config;
+```
+
+**`src/context.ts`** (M4): per-request context stored on the Hono context.
+```ts
+export interface RequestContext {
+  account: Account;
+  settings: AccountSettings;
+  netsuite: NetSuiteClient;
+  ids: IdContext;
+  includeSourceData: boolean;
+  idempotencyKey: string | null;
+  deadline: number;                    // epoch ms
+  requestId: string;
+}
+export type AppEnv = { Variables: { ctx: RequestContext; deps: Deps } };
+export function getCtx(c: Context<AppEnv>): RequestContext;
+```
+
+### Middleware
+
+**`src/middleware/auth.ts`** (M4)
+```ts
+export function authMiddleware(deps: Deps): MiddlewareHandler<AppEnv>;
+// Checks API-Version, Client-Id, Client-Secret (hash, constant time), Account-Token (hash → Accounts table),
+// loads credentials, builds RequestContext. 401 `unauthorized` on any failure.
+```
+
+**`src/middleware/errors.ts`** (M1)
+```ts
+export class ApiError extends Error {
+  constructor(status: number, code: string, message: string, sourceError?: string);
+  readonly status: number; readonly code: string; readonly sourceError?: string;
+}
+export function errorHandler(err: Error, c: Context<AppEnv>): Response;   // ApiError, ZodError, NetSuiteError → error body
+export function notFoundHandler(c: Context<AppEnv>): Response;                   // 404 not_found in the error body
+export function fromNetSuiteError(err: NetSuiteError): ApiError;                 // added in M3 with NetSuiteError
+```
+
+**`src/middleware/request-log.ts`** (M4)
+```ts
+export function requestLogMiddleware(logger: Logger): MiddlewareHandler<AppEnv>;
+// One line per request: method, route, account, status, duration, netsuite calls + time. No bodies.
+```
+
+### Routes (one file per resource)
+
+Each exports a function that registers its routes on the app.
+
+| File | Exports | Routes | M |
+| --- | --- | --- | --- |
+| `src/routes/health.ts` | `registerHealthRoutes(app)` | `GET /health` | 1 |
+| `src/routes/vendors.ts` | `registerVendorRoutes(app)` | `GET /vendors`, `GET /vendors/:id`, `POST /vendors`, `PUT /vendors/:id`, `PATCH /vendors` (bulk) | 4, 8 |
+| `src/routes/projects.ts` | `registerProjectRoutes(app)` | `GET /projects`, `GET /projects/:id` | 4 |
+| `src/routes/cost-codes.ts` | `registerCostCodeRoutes(app)` | `GET /cost-codes`, `GET /cost-codes/:id` | 5 |
+| `src/routes/cost-types.ts` | `registerCostTypeRoutes(app)` | `GET /cost-types`, `GET /cost-types/:id` | 5 |
+| `src/routes/ledger-accounts.ts` | `registerLedgerAccountRoutes(app)` | `GET /ledger-accounts`, `GET /ledger-accounts/:id` | 5 |
+| `src/routes/bank-accounts.ts` | `registerBankAccountRoutes(app)` | `GET /bank-accounts`, `GET /bank-accounts/:id` | 5 |
+| `src/routes/items.ts` | `registerItemRoutes(app)` | `GET /items`, `GET /items/:id` | 5 |
+| `src/routes/ap-invoices.ts` | `registerApInvoiceRoutes(app)` | `GET /ap-invoices`, `GET /ap-invoices/:id`, `POST /ap-invoices`, `GET /ap-invoices/:id/line-items`, `GET /ap-invoices/:id/line-items/:lineId` | 6, 7 |
+| `src/routes/ap-payments.ts` | `registerApPaymentRoutes(app)` | `GET /ap-payments`, `GET /ap-payments/:id`, `GET /ap-payments/:id/line-items` | 9 |
+| `src/routes/docs.ts` | `registerDocsRoutes(app)` | `GET /openapi.json`, `GET /docs` | 10 |
+
+Routes contain no mapping or NetSuite logic: validate with the schema, call a service, return JSON.
+
+### Services
+
+**`src/services/resources.ts`** (M4): generic, object-agnostic operations.
+```ts
+export async function listResource<R, A>(mapper: Mapper<R, A>, ctx: RequestContext, query: ListQuery): Promise<A[]>;
+export async function showResource<R, A>(mapper: Mapper<R, A>, ctx: RequestContext, rawId: string): Promise<A>;
+export async function createResource<R, A, C>(mapper: WritableMapper<R, A, C>, ctx: RequestContext, body: C): Promise<A>;
+export async function updateResource<R, A, C, U>(mapper: WritableMapper<R, A, C, U>, ctx: RequestContext, rawId: string, body: U): Promise<A>;
+export async function bulkWriteResource<R, A, C, U>(mapper: WritableMapper<R, A, C, U>, ctx: RequestContext, body: BulkWriteBody<C, U>): Promise<BulkWriteResult<A>>;
+export async function listLineItems<R, A>(mapper: LineItemMapper<R, A>, ctx: RequestContext, parentRawId: string, query: ListQuery): Promise<A[]>;
+```
+
+**`src/services/references.ts`** (M7)
+```ts
+export interface ReferenceRequest { objectType: ObjectType; rawId: string; field: string; }  // field = JSON path for the error message
+export async function resolveReferences(ctx: RequestContext, refs: ReferenceRequest[]): Promise<ResolvedRefs>;
+// Resolves all IDs in parallel; throws ApiError(422, 'missing_reference', 'vendor_id "…" not found') on the first missing one.
+```
+
+**`src/services/idempotency.ts`** (M7)
+```ts
+export async function withIdempotency<T extends IdempotentResult>(
+  ctx: RequestContext, store: IdempotencyStore, key: string, requestHash: string, fn: () => Promise<T>,
+): Promise<T>;
+export function deriveIdempotencyKey(ctx: RequestContext, method: string, path: string, body: unknown): string;
+```
+
+**`src/services/change-query.ts`** (M4)
+```ts
+export function applyOverlap(filters: AgaveFilter[], overlapMinutes: number): AgaveFilter[];   // shifts source_update_time >= / >
+export async function listDeleted(ctx: RequestContext, mapper: Mapper<unknown, unknown>, since: string): Promise<DeletedRecord[]>;
+```
+
+### Agave side: schemas, IDs, filters
+
+**`src/agave/schemas/common.ts`** (M4)
+```ts
+export const Money: z.ZodType<string>;                     // "10.00"
+export const IsoDate: z.ZodType<string>;                   // "2026-12-06"
+export const IsoDateTime: z.ZodType<string>;
+export const AgaveRawId: z.ZodType<string>;                // uuid | `source_id:${string}`
+export const Address: z.ZodObject<…>;                      // street_1, street_2, city, state, postal_code, country
+export const AgaveFilterSchema: z.ZodObject<…>;            // { field, operator, value }
+export const OrderBySchema: z.ZodObject<…>;                // { field, dir: 'ASC' | 'DESC' }
+export const ListQuerySchema: z.ZodObject<…>;              // page, per_page (≤1000), filters[], order_by[], include_deleted
+export const BaseRecord: z.ZodObject<…>;                   // id, source_id, source_create_time, source_update_time, source_data?
+export type ListQuery = z.infer<typeof ListQuerySchema>;
+export type AgaveFilter = z.infer<typeof AgaveFilterSchema>;
+```
+
+One file per resource, each exporting the response schema and (if writable) create/update schemas and inferred types:
+
+| File | Exports | M |
+| --- | --- | --- |
+| `src/agave/schemas/vendor.ts` | `Vendor`, `VendorCreate`, `VendorUpdate`, `VendorBulkWrite` | 4, 8 |
+| `src/agave/schemas/project.ts` | `Project` | 4 |
+| `src/agave/schemas/cost-code.ts` | `CostCode` | 5 |
+| `src/agave/schemas/cost-type.ts` | `CostType` | 5 |
+| `src/agave/schemas/ledger-account.ts` | `LedgerAccount`, `BankAccount` | 5 |
+| `src/agave/schemas/item.ts` | `Item` | 5 |
+| `src/agave/schemas/ap-invoice.ts` | `ApInvoice`, `ApInvoiceLineItem`, `ApInvoiceCreate`, `ApInvoiceLineItemCreate` | 6, 7 |
+| `src/agave/schemas/ap-payment.ts` | `ApPayment`, `ApPaymentLineItem` | 9 |
+| `src/agave/schemas/errors.ts` | `ErrorBody` | 1 |
+| `src/agave/schemas/bulk.ts` | `BulkWriteBody<C, U>`, `BulkWriteResult<A>` | 8 |
+
+**`src/agave/ids.ts`** (M4)
+```ts
+export const AGAVE_ID_NAMESPACE: string;                   // fixed UUID for uuidv5
+export type ObjectType = 'vendor' | 'project' | 'customer' | 'cost_code' | 'cost_type' | 'ledger_account'
+  | 'bank_account' | 'item' | 'ap_invoice' | 'ap_invoice_line_item' | 'ap_payment' | 'ap_payment_line_item';
+export type ParsedId = { kind: 'agave'; agaveId: string } | { kind: 'source'; netsuiteId: string };
+export function parseRawId(raw: string): ParsedId;         // 400 on anything else
+export function toAgaveId(accountId: string, objectType: ObjectType, netsuiteId: string): string;
+export interface IdContext {
+  agaveId(objectType: ObjectType, netsuiteId: string | null): string | null;   // computes + queues for IdMap
+  flush(): Promise<void>;                                                      // batch-writes queued pairs
+}
+export function createIdContext(accountId: string, idMap: IdMapStore): IdContext;
+export async function resolveId(ctx: RequestContext, objectType: ObjectType, raw: string): Promise<string>; // → NetSuite ID or 404
+```
+
+**`src/agave/filters.ts`** (M4)
+```ts
+export function parseListQuery(query: Record<string, string>, body: unknown): ListQuery;  // filters may arrive in the GET body or ?filters=
+export function filtersToWhere(filters: AgaveFilter[], fields: FilterFieldMap, tz: string): SuiteQLCondition[];
+// Unknown field → ApiError(400, 'invalid_request'). Operators: = != > >= < <= in like.
+export function orderByToSql(orderBy: OrderBy[], fields: FilterFieldMap): SuiteQLOrder[];
+export function toLimitOffset(page: number, perPage: number): { limit: number; offset: number };
+```
+
+**`src/agave/openapi.ts`** (M10)
+```ts
+export function buildOpenApiDocument(): OpenAPIObject;     // from the zod schemas via zod-to-openapi
+```
+
+### NetSuite side
+
+**`src/netsuite/types.ts`** (M3+): row shapes as returned by SuiteQL (all values strings or null).
+```ts
+export interface NsVendorRow { id: string; entityid: string; companyname: string | null; isperson: 'T' | 'F'; firstname: string | null; lastname: string | null; email: string | null; phone: string | null; fax: string | null; url: string | null; taxidnum: string | null; isinactive: 'T' | 'F'; datecreated: string; lastmodifieddate: string; addr1: string | null; addr2: string | null; city: string | null; state: string | null; zip: string | null; country: string | null; }
+export interface NsJobRow { … }
+export interface NsAccountRow { … }
+export interface NsItemRow { … }
+export interface NsSegmentValueRow { … }
+export interface NsBillRow { … }
+export interface NsBillLineRow { … }
+export interface NsPaymentRow { … }
+export interface NsPaymentApplyRow { … }
+export interface NsDeletedRow { id: string; recordtype: string; deleteddate: string; }
+export interface SuiteQLPage<T> { items: T[]; hasMore: boolean; totalResults: number; offset: number; count: number; }
+```
+
+**`src/netsuite/auth.ts`** (M3)
+```ts
+export interface NetSuiteCredentials { accountId: string; consumerKey: string; consumerSecret: string; tokenId: string; tokenSecret: string; }
+export interface SignInput { method: string; url: string; credentials: NetSuiteCredentials; nonce: string; timestamp: number; }
+export function buildAuthorizationHeader(input: SignInput): string;
+export function signatureBaseString(method: string, url: string, oauthParams: Record<string, string>): string;
+export function hmacSha256Base64(key: string, text: string): string;
+export function percentEncode(s: string): string;          // RFC 3986
+```
+
+**`src/netsuite/client.ts`** (M3)
+```ts
+export interface NetSuiteClientOptions {
+  baseUrl: string; credentials: NetSuiteCredentials; maxConcurrency: number;
+  fetch?: typeof fetch; nonce?: () => string; now?: () => number; logger: Logger;
+}
+export class NetSuiteClient {
+  constructor(opts: NetSuiteClientOptions);
+  suiteql<T>(query: string, page: { limit: number; offset: number }): Promise<SuiteQLPage<T>>;
+  suiteqlOne<T>(query: string): Promise<T | null>;
+  getRecord<T>(type: string, id: string, opts?: { expandSubResources?: boolean }): Promise<T>;
+  createRecord(type: string, body: Record<string, unknown>): Promise<{ id: string }>;   // parses Location header
+  updateRecord(type: string, id: string, body: Record<string, unknown>): Promise<void>;
+  readonly stats: { calls: number; totalMs: number };
+}
+export function baseUrlFor(accountId: string, override: string | null): string;
+```
+
+**`src/netsuite/suiteql.ts`** (M3)
+```ts
+export type SqlLiteral = string & { __brand: 'SqlLiteral' };
+export function escapeLiteral(value: string | number | boolean | null): SqlLiteral;
+export function toDateLiteral(isoUtc: string, timeZone: string): SqlLiteral;      // TO_DATE('…','YYYY-MM-DD HH24:MI:SS')
+export interface SuiteQLCondition { sql: string; }                                // built only by helpers below
+export function condition(column: string, op: SqlOperator, value: SqlLiteral | SqlLiteral[]): SuiteQLCondition;
+export class SuiteQLBuilder {
+  select(...columns: string[]): this;
+  from(table: string, alias?: string): this;
+  leftJoin(table: string, alias: string, on: string): this;
+  where(...conds: SuiteQLCondition[]): this;
+  orderBy(...orders: SuiteQLOrder[]): this;
+  build(): string;
+}
+```
+
+**`src/netsuite/retry.ts`** (M3)
+```ts
+export interface RetryOptions { attempts: number; baseMs: number; capMs: number; deadline: number; sleep?: (ms: number) => Promise<void>; random?: () => number; }
+export async function withRetry<T>(fn: (attempt: number) => Promise<T>, opts: RetryOptions): Promise<T>;
+export function isRetryable(err: unknown): boolean;        // 429, 500, 502, 503, 504, network
+export function backoffMs(attempt: number, opts: RetryOptions, retryAfterHeader?: string | null): number;
+```
+
+**`src/netsuite/semaphore.ts`** (M3)
+```ts
+export class Semaphore { constructor(max: number); run<T>(fn: () => Promise<T>): Promise<T>; }
+export function semaphoreFor(accountId: string, max: number): Semaphore;           // one per account per Lambda instance
+```
+
+**`src/netsuite/errors.ts`** (M3)
+```ts
+export class NetSuiteError extends Error { status: number; code: string | null; detail: string; path: string | null; }
+export async function parseNetSuiteError(res: Response): Promise<NetSuiteError>;
+```
+
+### Mappers
+
+**`src/mappers/types.ts`** (M4)
+```ts
+export interface AccountSettings {
+  subsidiaryId: string | null;
+  timeZone: string;                                   // IANA, e.g. 'America/Los_Angeles'
+  costCodeDesign: 'custom_segment' | 'other_charge_item' | 'project_task';
+  costCodeSegmentId: string | null;                   // e.g. 'cseg_cost_code'
+  costTypeSegmentId: string | null;
+  retainageAccountId: string;                          // NetSuite internal ID
+  defaultJobCostAccountId: string;
+  costTypeAccounts: Record<string, string>;            // cost type code → NetSuite account ID
+  subcontractFormId: string | null;
+  paymentMethodField: string | null;
+}
+export type FilterFieldMap = Record<string, { column: string; type: 'string' | 'number' | 'date' | 'datetime' | 'boolean' | 'id'; objectType?: ObjectType }>;
+export interface MapContext { ids: IdContext; settings: AccountSettings; includeSourceData: boolean; }
+export interface Mapper<Row, Agave> {
+  objectType: ObjectType;
+  netsuiteRecordType: string;
+  filterFields: FilterFieldMap;
+  listQuery(where: SuiteQLCondition[], order: SuiteQLOrder[], settings: AccountSettings): SuiteQLBuilder;
+  byIdQuery(netsuiteId: string, settings: AccountSettings): SuiteQLBuilder;
+  toAgave(row: Row, ctx: MapContext): Agave;
+}
+export interface WritableMapper<Row, Agave, Create, Update = Partial<Create>> extends Mapper<Row, Agave> {
+  referencesOf(body: Create | Update): ReferenceRequest[];
+  validate?(body: Create | Update, refs: ResolvedRefs, settings: AccountSettings): void;   // throws ApiError(422)
+  toNetSuite(body: Create | Update, refs: ResolvedRefs, settings: AccountSettings): Record<string, unknown>;
+}
+export interface LineItemMapper<Row, Agave> extends Mapper<Row, Agave> {
+  parentObjectType: ObjectType;
+  linesQuery(parentNetsuiteId: string, settings: AccountSettings): SuiteQLBuilder;
+}
+export type ResolvedRefs = Map<string, string>;       // field path → NetSuite internal ID
+```
+
+**`src/mappers/shared.ts`** (M4)
+```ts
+export function fromNsBool(v: string | null): boolean;
+export function statusFromInactive(isinactive: string | null): 'Active' | 'Inactive';
+export function nullIfEmpty(v: string | null | undefined): string | null;
+export function addressFromRow(row: { addr1: string | null; addr2: string | null; city: string | null; state: string | null; zip: string | null; country: string | null }): AgaveAddress | null;
+export function baseFields(row: { id: string; datecreated: string; lastmodifieddate: string }, objectType: ObjectType, ctx: MapContext, rawRow: unknown): BaseRecordFields;
+export function copySourceData(target: Record<string, unknown>, sourceData: Record<string, unknown> | undefined): Record<string, unknown>;
+```
+
+| File | Exports | Notes | M |
+| --- | --- | --- | --- |
+| `src/mappers/vendor.ts` | `vendorMapper: WritableMapper<NsVendorRow, Vendor, VendorCreate, VendorUpdate>` | Joins default billing address; person vendors | 4, 8 |
+| `src/mappers/project.ts` | `projectMapper: Mapper<NsJobRow, Project>` | | 4 |
+| `src/mappers/cost-code.ts` | `costCodeMapper`, `costTypeMapper`, `interface CostCodeStrategy`, `strategyFor(settings): CostCodeStrategy` | Three strategies: `customSegmentStrategy`, `otherChargeItemStrategy`, `projectTaskStrategy` | 5 |
+| `src/mappers/ledger-account.ts` | `ledgerAccountMapper`, `bankAccountMapper` | | 5 |
+| `src/mappers/item.ts` | `itemMapper` | | 5 |
+| `src/mappers/ap-invoice.ts` | `apInvoiceMapper: WritableMapper<NsBillRow, ApInvoice, ApInvoiceCreate>`, `apInvoiceLineMapper: LineItemMapper<NsBillLineRow, ApInvoiceLineItem>` | Item vs expense lines; cost code columns from strategy | 6, 7 |
+| `src/mappers/ap-payment.ts` | `apPaymentMapper`, `apPaymentLineMapper` | Payment method rule | 9 |
+
+**`src/mappers/retainage.ts`** (M6, M7)
+```ts
+export function isRetainageLine(line: { type: string; ledger_account_id?: string | null }, retainageAgaveAccountId: string): boolean;
+export function validateRetainage(lines: ApInvoiceLineItemCreate[], refs: ResolvedRefs, settings: AccountSettings): void;  // 422 invalid_retainage
+export function validateTotals(header: { total_amount?: string }, lines: { amount: string }[]): void;                        // 422 totals_mismatch
+```
+
+### Store (DynamoDB, Secrets Manager)
+
+**`src/store/accounts.ts`** (M4)
+```ts
+export interface Account { accountId: string; clientId: string; clientSecretHash: string; netsuiteAccountId: string; secretArn: string; settings: AccountSettings; }
+export interface AccountStore { getByTokenHash(tokenHash: string): Promise<Account | null>; put(tokenHash: string, account: Account): Promise<void>; }
+export function dynamoAccountStore(doc: DynamoDBDocumentClient, table: string): AccountStore;
+export function memoryAccountStore(): AccountStore;       // local dev + tests
+```
+
+**`src/store/secrets.ts`** (M4)
+```ts
+export interface SecretStore { getNetSuiteCredentials(secretArn: string): Promise<NetSuiteCredentials>; }
+export function secretsManagerStore(client: SecretsManagerClient, ttlMs?: number): SecretStore;   // 5-minute cache
+export function fileSecretStore(path: string): SecretStore;                                        // local dev
+```
+
+**`src/store/id-map.ts`** (M4)
+```ts
+export interface IdMapEntry { agaveId: string; accountId: string; objectType: ObjectType; netsuiteId: string; parentAgaveId?: string; }
+export interface IdMapStore { get(agaveId: string): Promise<IdMapEntry | null>; putMany(entries: IdMapEntry[]): Promise<void>; }
+export function dynamoIdMapStore(doc: DynamoDBDocumentClient, table: string): IdMapStore;   // BatchWrite, 25 per call, skips known IDs
+export function memoryIdMapStore(): IdMapStore;
+```
+
+**`src/store/idempotency.ts`** (M7)
+```ts
+export type IdempotencyStatus = 'in_progress' | 'done' | 'failed';
+export interface IdempotencyRecord { pk: string; status: IdempotencyStatus; requestHash: string; result?: IdempotentResult; error?: ErrorBody; expiresAt: number; }
+export interface IdempotentResult { agaveId: string; netsuiteId: string; lineIds?: Array<{ agaveId: string; netsuiteId: string }>; }
+export interface IdempotencyStore {
+  claim(pk: string, requestHash: string, ttlSeconds: number): Promise<{ claimed: true } | { claimed: false; existing: IdempotencyRecord }>;
+  complete(pk: string, result: IdempotentResult): Promise<void>;
+  fail(pk: string, error: ErrorBody): Promise<void>;
+}
+export function dynamoIdempotencyStore(doc: DynamoDBDocumentClient, table: string): IdempotencyStore;   // ConditionExpression attribute_not_exists(pk)
+export function memoryIdempotencyStore(): IdempotencyStore;
+```
+
+### Lib
+
+| File | Exports | M |
+| --- | --- | --- |
+| `src/lib/money.ts` | `parseMoney(s: string): number` (cents), `formatMoney(cents: number): string`, `sumMoney(values: string[]): string` | 6 |
+| `src/lib/time.ts` | `utcToZone(isoUtc, tz): string`, `zoneToUtc(local, tz): string`, `minusMinutes(isoUtc, n): string`, `dateOnly(iso): string` | 4 |
+| `src/lib/hash.ts` | `sha256Hex(s): string`, `constantTimeEqual(a, b): boolean`, `stableJsonHash(value: unknown): string` | 4 |
+| `src/lib/logger.ts` | `interface Logger { info(event: string, fields?: LogFields): void; warn(...); error(...) }`, `createLogger(base, sink?): Logger` (JSON lines to stdout or `sink`; drops any field named body, row, source_data at any depth) | 1 |
+
+## mock-netsuite/
+
+| File | Exports | M |
+| --- | --- | --- |
+| `mock-netsuite/src/server.ts` | `createMockApp(db: Database, opts: MockOptions): Hono`, `startMock(port?: number): Promise<void>` | 2 |
+| `mock-netsuite/src/lambda.ts` | `handler` (for the deployed demo; copies the bundled SQLite file to `/tmp` on cold start) | 10 |
+| `mock-netsuite/src/db.ts` | `openDb(path?: string): Database`, `registerNetSuiteFunctions(db)` (`TO_DATE`, `NVL`, `BUILTIN.DF`) | 2 |
+| `mock-netsuite/src/schema.sql` | Tables: `vendor`, `customer`, `job`, `entityaddress`, `account`, `item`, `customrecord_cseg_cost_code`, `customrecord_cseg_cost_type`, `transaction`, `transactionline`, `previoustransactionlinelink`, `deletedrecord` | 2 |
+| `mock-netsuite/src/seed.ts` | `seed(db: Database, rngSeed?: number): SeedSummary` | 2 |
+| `mock-netsuite/src/routes/suiteql.ts` | `registerSuiteQLRoute(app, db, opts)`: `Prefer: transient` check, limit ≤ 1000, paging envelope, visibility delay | 2 |
+| `mock-netsuite/src/routes/records.ts` | `registerRecordRoutes(app, db)`: create (204 + Location, externalId uniqueness), get, patch for `vendor`, `vendorBill` | 2, 7 |
+| `mock-netsuite/src/record-writers.ts` | `writeVendor(db, body, id?)`, `writeVendorBill(db, body)`: REST body → table rows | 7 |
+| `mock-netsuite/src/auth.ts` | `verifyOAuth(c, credentials): boolean` (independent check of the signature) | 2 |
+| `mock-netsuite/src/errors.ts` | `nsError(status, code, detail, path?)`: NetSuite-format error response | 2 |
+| `mock-netsuite/src/chaos.ts` | `chaosMiddleware(opts: MockOptions)`: random 429s, latency | 2 |
+| `mock-netsuite/seed/credentials.json` | Test-only TBA credentials | 2 |
+
+## infra/ (AWS CDK)
+
+| File | Exports | M |
+| --- | --- | --- |
+| `infra/package.json` | Workspace with `aws-cdk-lib`, `constructs`, `aws-cdk` | 1 |
+| `infra/bin/app.ts` | CDK app: `ConnectorStack` (context `stage`, `netsuiteBaseUrlOverride`) + `MockNetSuiteStack` | 1, 10 |
+| `infra/lib/connector-stack.ts` | `class ConnectorStack extends Stack`: HTTP API, Node 24 arm64 Lambda (esbuild bundle, 1024 MB, 28 s timeout), tables IdMap / Idempotency (TTL `expiresAt`) / Accounts (on-demand), IAM scoped to tables + `netsuite/*` secrets, env vars from `Config` | 1 |
+| `infra/lib/mock-stack.ts` | `class MockNetSuiteStack extends Stack`: Lambda + function URL serving the mock; output URL fed to the connector | 10 |
+
+## scripts/
+
+| File | Exports | M |
+| --- | --- | --- |
+| `scripts/setup-account.ts` | CLI: creates an account (settings from `scripts/account.example.json`), stores a hashed token and client secret, writes credentials to the secret store, prints the headers to use. `--target local\|aws` | 4 |
+| `scripts/run-collection.ts` | Runs Newman with `postman/AgaveAPI-2024-09-10.json`, `postman/local.postman_environment.json` and the folder allow-list `postman/in-scope.json` | 10 |
+
+## test/
+
+| File | Covers | M |
+| --- | --- | --- |
+| `test/unit/config.test.ts` | Defaults, overrides, invalid values | 1 |
+| `test/unit/lib/logger.test.ts` | JSON lines, forbidden fields dropped | 1 |
+| `test/unit/middleware/errors.test.ts` | ApiError, ZodError, unknown error → error body | 1 |
+| `test/unit/routes/health.test.ts` | `GET /health`, 404 body | 1 |
+| `test/unit/netsuite/auth.test.ts` | Signature base string and signature against a known vector; query params included | 3 |
+| `test/unit/netsuite/suiteql.test.ts` | Escaping, injection attempts, date literals, builder output | 3 |
+| `test/unit/netsuite/retry.test.ts` | Retries 429/5xx, not 4xx; Retry-After; deadline | 3 |
+| `test/unit/agave/ids.test.ts` | `parseRawId`, UUIDv5 stability | 4 |
+| `test/unit/agave/filters.test.ts` | Operators, unknown fields rejected, overlap applied | 4 |
+| `test/unit/mappers/*.test.ts` | One per mapper: fixtures + edge cases from `docs/field-mapping.md` | 4–9 |
+| `test/unit/mappers/retainage.test.ts` | Valid retainage, wrong account, positive amount, totals mismatch | 7 |
+| `test/unit/lib/money.test.ts` | Cents arithmetic, rounding, negative values | 6 |
+| `test/e2e/setup.ts` | Starts mock + connector on random ports with memory stores; seeds an account | 4 |
+| `test/e2e/vendors.test.ts` | List, show by both ID forms, filters, paging, bulk write | 4, 8 |
+| `test/e2e/ap-invoices.test.ts` | Read with retainage; create; duplicate create → one bill; missing vendor → 422 | 6, 7 |
+| `test/e2e/change-queries.test.ts` | Visibility delay + overlap returns late records; deleted records | 4 |
+| `test/e2e/resilience.test.ts` | `MOCK_429_RATE=0.3` still succeeds; NetSuite 400 passes `source_error` through | 3, 7 |
+
+## postman/
+
+| File | Purpose |
+| --- | --- |
+| `postman/AgaveAPI-2024-09-10.json` | Agave's collection, unchanged |
+| `postman/local.postman_environment.json` | `domain` = `http://localhost:3000`, local headers, `include_source_data` = `true` |
+| `postman/in-scope.json` | Folder and request names Newman runs in CI (the v1 resources) |
