@@ -15,7 +15,7 @@ export function registerApInvoiceRoutes(app: Hono<AppEnv>): void {
     const deps = c.get('deps');
     const { item, replayed } = await createResource(apInvoiceMapper, getCtx(c), { store: deps.idempotency, now: () => deps.now().getTime() }, '/ap-invoices', body);
     if (replayed) c.header('Idempotent-Replayed', 'true');
-    return c.json(item, 201);
+    return c.json(item, 200);
   });
   app.get('/ap-invoices/:id/line-items', async (c) => {
     const query = parseListQuery(c.req.queries(), await readOptionalJsonBody(c));

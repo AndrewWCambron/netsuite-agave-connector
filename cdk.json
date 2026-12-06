@@ -1,7 +1,12 @@
 {
   "app": "npx tsx infra/bin/app.ts",
   "watch": {
-    "include": ["infra/**", "src/**"]
+    "include": [
+      "infra/**",
+      "src/**"
+    ]
   },
-  "context": {}
+  "context": {
+    "@aws-cdk/core:defaultCrossStackReferences": "strong"
+  }
 }

@@ -165,7 +165,7 @@ describe('POST /ap-invoices', () => {
 
   it('creates a bill with retainage and returns it read back from NetSuite', async () => {
     const { status, body: created } = await post(body('E2E-1'), 'e2e-create-1');
-    expect(status).toBe(201);
+    expect(status).toBe(200);
     expect(ApInvoice.safeParse(created).success).toBe(true);
     expect(created).toMatchObject({ number: 'E2E-1', type: 'Vendor Bill', status: 'Open', total_amount: '9279.00', issue_date: '2026-12-01' });
     expect(created.id).toBe(stack.agaveId('ap_invoice', created.source_id));
@@ -184,7 +184,7 @@ describe('POST /ap-invoices', () => {
   it('creates exactly one bill when the same Idempotency-Key is sent twice', async () => {
     const first = await stack.call('/ap-invoices', { method: 'POST', body: body('E2E-2'), headers: { 'Idempotency-Key': 'e2e-dup' } });
     const second = await stack.call('/ap-invoices', { method: 'POST', body: body('E2E-2'), headers: { 'Idempotency-Key': 'e2e-dup' } });
-    expect([first.status, second.status]).toEqual([201, 201]);
+    expect([first.status, second.status]).toEqual([200, 200]);
     expect(second.headers.get('Idempotent-Replayed')).toBe('true');
     const [a, b] = [(await first.json()) as ApInvoice, (await second.json()) as ApInvoice];
     expect(b.id).toBe(a.id);
@@ -197,8 +197,8 @@ describe('POST /ap-invoices', () => {
 
   it('creates one bill for concurrent duplicates', async () => {
     const results = await Promise.all([1, 2, 3].map(() => stack.call('/ap-invoices', { method: 'POST', body: body('E2E-3'), headers: { 'Idempotency-Key': 'e2e-race' } })));
-    expect(results.map((r) => r.status).sort()).toEqual(expect.arrayContaining([201]));
-    for (const r of results) expect([201, 409]).toContain(r.status);
+    expect(results.map((r) => r.status).sort()).toEqual(expect.arrayContaining([200]));
+    for (const r of results) expect([200, 409]).toContain(r.status);
     expect(billsNumbered('E2E-3')).toHaveLength(1);
   });
 
@@ -218,7 +218,7 @@ describe('POST /ap-invoices', () => {
     const { result: _done, ...inProgress } = rec;
     stack.idempotency.records.set('acct_e2e#e2e-crash', { ...inProgress, status: 'in_progress', claimedAt: Date.now() - 120_000 });
     const again = await post(body('E2E-5'), 'e2e-crash');
-    expect(again.status).toBe(201);
+    expect(again.status).toBe(200);
     expect(again.body.id).toBe(created.body.id);
     expect(billsNumbered('E2E-5')).toHaveLength(1);
 
@@ -271,7 +271,7 @@ describe('POST /ap-invoices', () => {
 
   it('accepts a retainage release (positive line on Retainage Payable)', async () => {
     const res = await post({ vendor_id: 'source_id:101', number: 'E2E-10', line_items: [{ amount: '1031.00', ledger_account_id: retainageAccount, description: 'Retainage release' }] });
-    expect(res.status).toBe(201);
+    expect(res.status).toBe(200);
     expect(res.body.total_amount).toBe('1031.00');
   });
 
@@ -290,7 +290,7 @@ describe('POST /ap-invoices', () => {
     await post(body('E2E-12'), 'e2e-log');
     const text = stack.logs.join('\n');
     expect(text).not.toMatch(/E2E-12|Progress billing|10000/);
-    expect(text).toContain('"status":201');
+    expect(text).toContain('"status":200');
   });
 });
 
@@ -302,7 +302,7 @@ describe('POST /ap-invoices with other cost code designs', () => {
         method: 'POST',
         body: { vendor_id: 'source_id:101', line_items: [{ amount: '500.00', cost_code_id: 'source_id:451', customer_id: 'source_id:301', quantity: '1', unit_cost: '500' }] },
       });
-      expect(res.status).toBe(201);
+      expect(res.status).toBe(200);
       expect(res.body.line_items[0]).toMatchObject({
         type: 'ItemBasedExpenseLineDetail', item_id: items.agaveId('item', '451'), cost_code_id: items.agaveId('cost_code', '451'),
       });

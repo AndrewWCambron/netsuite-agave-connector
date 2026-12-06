@@ -9,6 +9,7 @@ import type { NetSuiteCredentials } from './netsuite/auth.js';
 import { baseUrlFor, NetSuiteClient } from './netsuite/client.js';
 import { registerApInvoiceRoutes } from './routes/ap-invoices.js';
 import { registerApPaymentRoutes } from './routes/ap-payments.js';
+import { registerDocsRoutes } from './routes/docs.js';
 import { registerBankAccountRoutes } from './routes/bank-accounts.js';
 import { registerCostCodeRoutes } from './routes/cost-codes.js';
 import { registerCostTypeRoutes } from './routes/cost-types.js';
@@ -57,6 +58,7 @@ export function createApp(deps: Deps): Hono<AppEnv> {
   });
 
   registerHealthRoutes(app);
+  registerDocsRoutes(app);
   app.use('*', authMiddleware(deps));
   registerVendorRoutes(app);
   registerProjectRoutes(app);

@@ -23,3 +23,12 @@ export interface BulkWriteResult<A> {
   creates: Array<BulkItemResult<A>>;
   updates: Array<BulkItemResult<A>>;
 }
+
+/** Response schema of a bulk write whose records are `item` (for the OpenAPI document). */
+export function bulkWriteResultSchema<T extends z.ZodType>(item: T) {
+  const result = z.union([
+    z.object({ index: z.number().int(), status: z.literal('success'), data: item }),
+    z.object({ index: z.number().int(), status: z.literal('error'), error: z.object({ code: z.string(), message: z.string(), source_error: z.string().optional() }) }),
+  ]);
+  return z.object({ creates: z.array(result), updates: z.array(result) });
+}

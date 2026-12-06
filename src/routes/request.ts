@@ -27,10 +27,18 @@ async function rawGetBody(c: Context<AppEnv>): Promise<string> {
   return Buffer.concat(chunks).toString('utf8');
 }
 
+/** True when every non-blank line starts with `//`. */
+export function isOnlyLineComments(text: string): boolean {
+  return text.split(/\r?\n/).every((line) => line.trim() === '' || line.trim().startsWith('//'));
+}
+
 /** The JSON body of the request, or undefined when there is none (any method). */
 export async function readOptionalJsonBody(c: Context<AppEnv>): Promise<unknown> {
-  const text = c.req.method === 'GET' || c.req.method === 'HEAD' ? await rawGetBody(c) : await c.req.text();
+  const isGet = c.req.method === 'GET' || c.req.method === 'HEAD';
+  const text = isGet ? await rawGetBody(c) : await c.req.text();
   if (text.trim() === '') return undefined;
+  // Agave's Postman collection keeps example filters in GET bodies as `//` comment lines; a body of only those is no body.
+  if (isGet && isOnlyLineComments(text)) return undefined;
   try {
     return JSON.parse(text);
   } catch {

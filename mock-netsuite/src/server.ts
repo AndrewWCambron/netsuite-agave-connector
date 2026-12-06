@@ -22,7 +22,11 @@ export interface MockOptions {
 }
 
 export function loadMockCredentials(path = new URL('../seed/credentials.json', import.meta.url)): NetSuiteCredentials {
-  const raw = JSON.parse(readFileSync(path, 'utf8')) as Record<string, unknown>;
+  return parseMockCredentials(JSON.parse(readFileSync(path, 'utf8')) as Record<string, unknown>);
+}
+
+/** The mock's (public, made-up) NetSuite credentials from seed/credentials.json's content. */
+export function parseMockCredentials(raw: Record<string, unknown>): NetSuiteCredentials {
   const get = (k: keyof NetSuiteCredentials): string => {
     const v = raw[k];
     if (typeof v !== 'string' || v === '') throw new Error(`credentials.json: missing ${k}`);
