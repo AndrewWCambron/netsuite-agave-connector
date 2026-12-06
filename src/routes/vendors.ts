@@ -16,7 +16,7 @@ export function registerVendorRoutes(app: Hono<AppEnv>): void {
     const body = VendorCreate.parse((await readOptionalJsonBody(c)) ?? {});
     const { item, replayed } = await createResource(vendorMapper, getCtx(c), idempotency(c.get('deps')), '/vendors', body);
     if (replayed) c.header('Idempotent-Replayed', 'true');
-    return c.json(item, 201);
+    return c.json(item, 200);
   });
   app.put('/vendors/:id', async (c) => {
     const body = VendorUpdate.parse((await readOptionalJsonBody(c)) ?? {});

@@ -6,7 +6,9 @@ A NetSuite source-system connector that speaks [Agave's](https://www.agaveapi.co
 
 > Built against a mock NetSuite server, because NetSuite has no free developer account. The mock runs real SuiteQL on SQLite and copies NetSuite's API behavior (signing, paging, 204 + `Location` on create, error format), so pointing the connector at a real account is a configuration change.
 
-**Demo video:** _link_ · **API docs:** `/docs` when running
+[![CI](https://github.com/AndrewWCambron/netsuite-agave-connector/actions/workflows/ci.yml/badge.svg)](https://github.com/AndrewWCambron/netsuite-agave-connector/actions/workflows/ci.yml)
+
+**Demo video:** _link_ · **API docs:** `/docs` (Swagger UI) and `/openapi.json` when running
 
 ## What it does
 
@@ -25,6 +27,12 @@ It behaves like Agave's connectors:
 - Agave's `filters` / `order_by` / `page` / `per_page` become SuiteQL.
 - Bulk writes return a result per record; one bad record doesn't fail the rest.
 - Writes are idempotent: retrying a create never makes a second bill.
+
+## Results
+
+- **Agave's own Postman collection:** 27 in-scope requests run with Newman in CI (`npm run collection`), using the collection's own test scripts. 25 pass those tests as written, including its field-by-field echo check on `New Vendor`. 2 can't, because they were written for another source system, and the connector answers them correctly: `Update Vendor` hard-codes a vendor ID from Agave's test system (404), and `New AP Invoice` links a subcontract, which v1 doesn't write (422). The list and the reasons are in [`postman/in-scope.json`](postman/in-scope.json).
+- **Tests:** unit tests (mappers, SuiteQL escaping, request signing, idempotency, retainage) and end-to-end tests against the mock (duplicate and concurrent creates make one bill; 30% NetSuite 429s still succeed; delayed SuiteQL visibility; Agave's bulk vendor example).
+- **What a real NetSuite account still has to confirm** is listed under [Tested vs assumed](#tested-vs-assumed).
 
 ## Quick start
 
@@ -85,14 +93,35 @@ NetSuite isn't built for construction, so five things needed decisions. Full rea
 
 - **Unit:** every mapper with fixtures and edge cases (person vendors, missing addresses, retainage, negative amounts); request signing against known vectors; SuiteQL escaping including injection attempts.
 - **End-to-end:** connector + mock, including a create sent twice that must produce one bill, and the mock's chaos settings (random 429s, delayed visibility) to prove retries and the overlap window.
-- **Contract:** Agave's Postman collection run by Newman in CI.
+- **Contract:** Agave's Postman collection run by Newman in CI, judged by its own test scripts plus an expected status per request.
 
 ## Deploy
 
 ```bash
-npm run deploy    # CDK: connector stack + mock NetSuite stack
-npm run destroy
+npm run deploy    # CDK: MockNetSuite-dev (Lambda + function URL) and NetSuiteAgaveConnector-dev (API Gateway → Lambda, DynamoDB)
+npm run setup-account -- --target aws --credentials mock-netsuite/seed/credentials.json --accounts-table <AccountsTableName output>
+COLLECTION_URL=<ApiUrl output> COLLECTION_CLIENT_ID=... COLLECTION_CLIENT_SECRET=... COLLECTION_ACCOUNT_TOKEN=... npm run collection
+npm run destroy   # removes both stacks and their tables
 ```
+
+The `dev` stage deploys the mock and points the connector at it. Pass `-c netsuiteBaseUrlOverride=<url>` or `-c stage=prod` to deploy against real NetSuite instead. The mock's database lives in memory in a single Lambda instance, so demo writes disappear when it recycles. The walkthrough recorded for the demo is in [docs/demo-script.md](docs/demo-script.md).
+
+## Behaving like Agave
+
+- **Creates return 200**, not 201: the collection's tests expect 200 on every POST and PUT, then check that each field sent comes back in the response.
+- **GET bodies:** Agave callers send `filters` / `order_by` in GET bodies; a body of only `//` comment lines (as in the collection) counts as no body.
+- **`Project-Id` header:** accepted and ignored in v1 (vendors aren't scoped to a project).
+- **`/docs`** is the one HTML page served: Swagger UI loaded from jsDelivr, reading `/openapi.json`, which is generated from the same zod schemas that validate requests. It needs no credentials; nothing else is served without them.
+
+## Tested vs assumed
+
+Everything below works against the mock, but the mock copies NetSuite from documentation, so these need a real account (each is marked **verify** in [docs/field-mapping.md](docs/field-mapping.md)):
+
+- **Error code** for a repeated `externalId` on create (`DUP_RCRD`). The connector also checks by `eid:` lookup, so a different code only costs one extra call.
+- **Writes:** `projectTask` on bill lines; editing a vendor address-book line in place by its line `id`; whether REST clears a field when sent `null`.
+- **Vendor payments:** that payments link to bills through `previoustransactionlinelink` (`linktype = 'Payment'`); where the discount taken is stored; that voiding drops those links.
+- **Signs:** vendor credit line signs.
+- **Agave's response shapes,** which the collection doesn't show: list responses as plain arrays, the bulk result format, and status strings. The collection's `source_data` check reads `source_data.data`, which suggests Agave wraps the raw record; this connector returns it unwrapped (CLAUDE.md rule 11).
 
 ## Project layout
 
@@ -101,7 +130,7 @@ src/            connector (handler, routes, agave schemas, mappers, netsuite cli
 mock-netsuite/  NetSuite stand-in (Hono + SQLite)
 infra/          AWS CDK stacks
 test/           unit and end-to-end tests
-postman/        Agave's collection + local environment
+postman/        Agave's collection + the in-scope request list
 docs/           architecture, field mapping, design decisions, build plan, file plan
 ```
 

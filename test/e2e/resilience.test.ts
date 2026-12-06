@@ -44,7 +44,7 @@ describe('NetSuite answering 429 to 30% of calls', () => {
       });
       statuses.push(r.status);
     }
-    expect(statuses).toContain(201);
+    expect(statuses).toContain(200);
     expect(stack.db.prepare(`SELECT COUNT(*) AS n FROM ns_transaction WHERE tranid = 'RES-429'`).get()).toEqual({ n: 1 });
   });
 });

@@ -168,7 +168,7 @@ describe('vendor writes', () => {
       method: 'POST', headers: { 'Idempotency-Key': 'v-create-1' },
       body: { address: { street_1: 'Main St', city: 'Reno', state: 'CA', postal_code: '89434' }, phone: '(555) 010-2030', name: 'PA Acme Concrete', website: 'https://acme.example' },
     });
-    expect(res.status).toBe(201);
+    expect(res.status).toBe(200);
     expect(Vendor.safeParse(res.body).success).toBe(true);
     expect(res.body).toMatchObject({
       name: 'PA Acme Concrete', phone: '(555) 010-2030', website: 'https://acme.example', status: 'Active',

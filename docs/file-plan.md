@@ -134,7 +134,8 @@ Each exports a function that registers its routes on the app.
 | `src/routes/items.ts` | `registerItemRoutes(app)` | `GET /items`, `GET /items/:id` | 5 |
 | `src/routes/ap-invoices.ts` | `registerApInvoiceRoutes(app)` | `GET /ap-invoices`, `GET /ap-invoices/:id`, `GET /ap-invoices/:id/line-items`, `GET /ap-invoices/:id/line-items/:lineId` (M6); `POST /ap-invoices` (M7) | 6, 7 |
 | `src/routes/ap-payments.ts` | `registerApPaymentRoutes(app)` | `GET /ap-payments`, `GET /ap-payments/:id`, `GET /ap-payments/:id/line-items`, `GET /ap-payments/:id/line-items/:lineId` | 9 |
-| `src/routes/docs.ts` | `registerDocsRoutes(app)` | `GET /openapi.json`, `GET /docs` | 10 |
+| `src/routes/docs.ts` | `registerDocsRoutes(app)` (before auth) | `GET /openapi.json`, `GET /docs` (Swagger UI 5.17.14 from jsDelivr) | 10 |
+| `src/routes/request.ts` | `readOptionalJsonBody(c)`, `isOnlyLineComments(text)` (M10), `MAX_GET_BODY_BYTES` | Body reading for every method; GET bodies of only `//` lines are no body | 4, 10 |
 
 Routes contain no mapping or NetSuite logic: validate with the schema, call a service, return JSON.
 
@@ -258,7 +259,8 @@ export function toLimitOffset(page: number, perPage: number): { limit: number; o
 
 **`src/agave/openapi.ts`** (M10)
 ```ts
-export function buildOpenApiDocument(): OpenAPIObject;     // from the zod schemas via zod-to-openapi
+export const RESOURCES: Resource[];                        // route table; a unit test checks it against app.routes
+export function buildOpenApiDocument(): Record<string, unknown>;   // OpenAPI 3.1 from the zod schemas via z.toJSONSchema (no extra dependency)
 ```
 
 ### NetSuite side
@@ -527,7 +529,7 @@ export function memoryIdempotencyStore(): IdempotencyStore & { records: Map<stri
 | --- | --- | --- |
 | `mock-netsuite/package.json` | Workspace (`hono`, `@hono/node-server`) | 2 |
 | `mock-netsuite/src/server.ts` | `interface MockOptions { credentials; rate429; latencyMs; visibilityDelaySeconds; now?; random? }`, `createMockApp(db: Database, opts: MockOptions): Hono`, `startMock(port?: number): Promise<void>` (in-memory DB, seeded on start), `mockOptionsFromEnv(env?)`, `loadMockCredentials(path?)` | 2 |
-| `mock-netsuite/src/lambda.ts` | `handler` (for the deployed demo; copies the bundled SQLite file to `/tmp` on cold start) | 10 |
+| `mock-netsuite/src/lambda.ts` | `handler` (for the deployed demo; seeds an in-memory database on cold start; credentials bundled from `seed/credentials.json`) | 10 |
 | `mock-netsuite/src/db.ts` | `type Database` (`node:sqlite` `DatabaseSync`), `openDb(path?: string, visibility?: VisibilityOptions): Database` (schema + one view per `ns_` table), `registerNetSuiteFunctions(db)` (`TO_DATE`, `NVL`, `BUILTIN_DF`), `toSqlite(suiteql): string` (rewrites `BUILTIN.DF`, quotes `transaction`), `toDate(text, format)` | 2 |
 | `mock-netsuite/src/schema.sql` | Physical `ns_`-prefixed tables (views get NetSuite's names): `vendor`, `customer`, `job`, `entityaddress`, `account`, `item`, `customrecord_cseg_cost_code`, `customrecord_cseg_cost_type`, `transaction`, `transactionline`, `previoustransactionlinelink`, `deletedrecord` | 2 |
 | `mock-netsuite/src/seed.ts` | `seed(db: Database, rngSeed?: number): SeedSummary`, `SEED_IDS` (fixed IDs tests reference; M5 adds `costCodeItems` 451–455 and `projectTasks` 701–705; M6 adds `vendorCredit` 1101) | 2, 5, 6 |
@@ -546,7 +548,7 @@ export function memoryIdempotencyStore(): IdempotencyStore & { records: Map<stri
 | `infra/package.json` | Workspace with `aws-cdk-lib`, `constructs`, `aws-cdk` | 1 |
 | `infra/bin/app.ts` | CDK app: `ConnectorStack` (context `stage`, `netsuiteBaseUrlOverride`) + `MockNetSuiteStack` | 1, 10 |
 | `infra/lib/connector-stack.ts` | `class ConnectorStack extends Stack`: HTTP API, Node 24 arm64 Lambda (esbuild bundle, 1024 MB, 28 s timeout), tables IdMap / Idempotency (TTL `expiresAt`) / Accounts (on-demand), IAM scoped to tables + `netsuite/*` secrets, env vars from `Config` | 1 |
-| `infra/lib/mock-stack.ts` | `class MockNetSuiteStack extends Stack`: Lambda + function URL serving the mock; output URL fed to the connector | 10 |
+| `infra/lib/mock-stack.ts` | `class MockNetSuiteStack extends Stack` (`url`): Lambda (reserved concurrency 1, `schema.sql` copied next to the bundle) + function URL; the URL is fed to the connector | 10 |
 
 ## scripts/
 
@@ -555,7 +557,8 @@ export function memoryIdempotencyStore(): IdempotencyStore & { records: Map<stri
 | `scripts/dev.ts` | `npm run dev`: starts the mock (`MOCK_PORT`, default 4010) and the connector (`PORT`, default 3000) in one process | 2 |
 | `scripts/setup-account.ts` | CLI: creates an account (settings from `scripts/account.example.json`), stores a hashed token and client secret, writes credentials to the secret store, prints the headers to use. `--target local\|aws`, `--settings`, `--credentials` (default: mock credentials for local), `--accounts-table`, `--account-id` | 4 |
 | `scripts/account.example.json` | `netsuiteAccountId` + `settings` matching the mock seed | 4 |
-| `scripts/run-collection.ts` | Runs Newman with `postman/AgaveAPI-2024-09-10.json`, `postman/local.postman_environment.json` and the folder allow-list `postman/in-scope.json` | 10 |
+| `scripts/run-collection.ts` | `filterCollection(collection, keys)`: runs Newman over the requests listed in `postman/in-scope.json` (folder + name, expected status, `pass` or `mismatch` with a reason) against the e2e stack, or `COLLECTION_URL`; fails on a 5xx, a status mismatch, or a failed collection test on a `pass` request | 10 |
+| `postman/in-scope.json` | Allow-list, expected outcomes and variables (seeded `source_id:` values) | 10 |
 
 ## test/
 
@@ -597,6 +600,10 @@ export function memoryIdempotencyStore(): IdempotencyStore & { records: Map<stri
 | `test/e2e/ap-payments.test.ts` | List, payment applied to two bills, voided payment, filters, 2 queries per page, line endpoints, 404s | 9 |
 | `test/e2e/ap-invoices.test.ts` | Read with retainage; create; duplicate / concurrent / crashed creates → one bill; 409; missing references → 422; wrong retainage account → 422; other cost code designs | 6, 7 |
 | `test/e2e/change-queries.test.ts` | Visibility delay + overlap returns late records; deleted records | 4 |
+| `test/unit/agave/openapi.test.ts` | Every served route documented, refs resolve, money is a string | 10 |
+| `test/unit/routes/request.test.ts` | `isOnlyLineComments` | 10 |
+| `test/e2e/docs.test.ts` | `/openapi.json` and `/docs` without credentials; comment-only GET bodies | 10 |
+| `docs/demo-script.md` | The 2-minute demo walkthrough | 10 |
 | `test/e2e/resilience.test.ts` | 30% 429s (seeded) still succeed with one bill per key; NetSuite 400 passes `source_error` through and frees the key | 7 |
 
 ## postman/
@@ -604,5 +611,4 @@ export function memoryIdempotencyStore(): IdempotencyStore & { records: Map<stri
 | File | Purpose |
 | --- | --- |
 | `postman/AgaveAPI-2024-09-10.json` | Agave's collection, unchanged |
-| `postman/local.postman_environment.json` | `domain` = `http://localhost:3000`, local headers, `include_source_data` = `true` |
 | `postman/in-scope.json` | Folder and request names Newman runs in CI (the v1 resources) |
