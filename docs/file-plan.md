@@ -133,7 +133,7 @@ Each exports a function that registers its routes on the app.
 | `src/routes/bank-accounts.ts` | `registerBankAccountRoutes(app)` | `GET /bank-accounts`, `GET /bank-accounts/:id` | 5 |
 | `src/routes/items.ts` | `registerItemRoutes(app)` | `GET /items`, `GET /items/:id` | 5 |
 | `src/routes/ap-invoices.ts` | `registerApInvoiceRoutes(app)` | `GET /ap-invoices`, `GET /ap-invoices/:id`, `GET /ap-invoices/:id/line-items`, `GET /ap-invoices/:id/line-items/:lineId` (M6); `POST /ap-invoices` (M7) | 6, 7 |
-| `src/routes/ap-payments.ts` | `registerApPaymentRoutes(app)` | `GET /ap-payments`, `GET /ap-payments/:id`, `GET /ap-payments/:id/line-items` | 9 |
+| `src/routes/ap-payments.ts` | `registerApPaymentRoutes(app)` | `GET /ap-payments`, `GET /ap-payments/:id`, `GET /ap-payments/:id/line-items`, `GET /ap-payments/:id/line-items/:lineId` | 9 |
 | `src/routes/docs.ts` | `registerDocsRoutes(app)` | `GET /openapi.json`, `GET /docs` | 10 |
 
 Routes contain no mapping or NetSuite logic: validate with the schema, call a service, return JSON.
@@ -222,7 +222,7 @@ One file per resource, each exporting the response schema and (if writable) crea
 | `src/agave/schemas/ledger-account.ts` | `LedgerAccount`, `BankAccount` | 5 |
 | `src/agave/schemas/item.ts` | `Item` | 5 |
 | `src/agave/schemas/ap-invoice.ts` | `ApInvoice`, `ApInvoiceLineItem`, `AP_INVOICE_LINE_TYPES` (M6); `ApInvoiceCreate`, `ApInvoiceLineItemCreate` (M7) | 6, 7 |
-| `src/agave/schemas/ap-payment.ts` | `ApPayment`, `ApPaymentLineItem` | 9 |
+| `src/agave/schemas/ap-payment.ts` | `ApPayment`, `ApPaymentLineItem`, `PAYMENT_METHODS` | 9 |
 | `src/agave/schemas/errors.ts` | `ErrorBody` | 1 |
 | `src/agave/schemas/bulk.ts` | `MAX_BULK_RECORDS` (50), `BulkWriteBody` (items validated per record), `BulkItemResult<A>`, `BulkWriteResult<A>` | 8 |
 
@@ -454,7 +454,7 @@ export function copySourceData(target: Record<string, unknown>, sourceData: Reco
 | `src/mappers/ledger-account.ts` | `ledgerAccountMapper`, `bankAccountMapper`, `ACCOUNT_TYPES` | Bank accounts = `accttype = 'Bank'`, own ID type | 5 |
 | `src/mappers/item.ts` | `itemMapper`, `ITEM_TYPES` | | 5 |
 | `src/mappers/ap-invoice.ts` | `apInvoiceMapper: WritableMapper<NsBillRow, ApInvoice, ApInvoiceCreate>` (`Mapper` until M7), `apInvoiceLineMapper(settings): LineItemMapper<NsBillLineRow, ApInvoiceLineItem>`, `lineAmount(row)`, `splitLineId(id)`, `BILL_TYPES` (M6); `apInvoiceReferences`, `validateApInvoice`, `apInvoiceToNetSuite`, `apInvoiceFromRecord`, `lineTypeOf`, `expenseAccountOf` (M7; `restDateTime` moved to `shared.ts` in M8 and re-exported) | Bills and vendor credits; item vs expense lines; cost code columns from strategy | 6, 7 |
-| `src/mappers/ap-payment.ts` | `apPaymentMapper`, `apPaymentLineMapper` | Payment method rule | 9 |
+| `src/mappers/ap-payment.ts` | `apPaymentMapper(settings): Mapper<NsPaymentRow, ApPayment>`, `apPaymentLineMapper(settings): LineItemMapper<NsPaymentApplyRow, ApPaymentLineItem>`, `paymentMethodOf(row, settings)` | Payment method rule; lines from `previoustransactionlinelink` (`linktype = 'Payment'`), line ID `<payment>:<nextline>` | 9 |
 
 **`src/mappers/retainage.ts`** (M6, M7)
 ```ts
@@ -584,6 +584,7 @@ export function memoryIdempotencyStore(): IdempotencyStore & { records: Map<stri
 | `test/unit/lambda-event.test.ts` | `liftGetBody` | 4 |
 | `test/unit/lib/hash.test.ts` | Hash helpers | 4 |
 | `test/unit/mappers/*.test.ts` | One per mapper: fixtures + edge cases from `docs/field-mapping.md` | 4–9 |
+| `test/unit/mappers/ap-payment.test.ts` | Header, voided, payment method (derived and configured field), application lines, queries | 9 |
 | `test/unit/mappers/retainage.test.ts` | Valid retainage, wrong account, release, retainage > bill, totals mismatch | 6, 7 |
 | `test/unit/services/idempotency.test.ts` | Replay, conflict, 409, failed/stale takeover, TTL, key derivation | 7 |
 | `test/unit/services/bulk.test.ts` | Bulk result order, per-record keys, deadline → `timeout`, bad key | 8 |
@@ -593,6 +594,7 @@ export function memoryIdempotencyStore(): IdempotencyStore & { records: Map<stri
 | `test/e2e/vendors.test.ts` | List, show by both ID forms, filters (body, `filters[]`, plain params), paging, auth 401s, logging (M4); create, partial PUT, person rename, Agave's bulk example (M8, own stack) | 4, 8 |
 | `test/e2e/projects.test.ts` | List, show by both ID forms, status/date/customer filters | 4 |
 | `test/e2e/reference-data.test.ts` | Cost codes (tiers, `parent_id`), cost types, ledger and bank accounts, items; one stack per `costCodeDesign` | 5 |
+| `test/e2e/ap-payments.test.ts` | List, payment applied to two bills, voided payment, filters, 2 queries per page, line endpoints, 404s | 9 |
 | `test/e2e/ap-invoices.test.ts` | Read with retainage; create; duplicate / concurrent / crashed creates → one bill; 409; missing references → 422; wrong retainage account → 422; other cost code designs | 6, 7 |
 | `test/e2e/change-queries.test.ts` | Visibility delay + overlap returns late records; deleted records | 4 |
 | `test/e2e/resilience.test.ts` | 30% 429s (seeded) still succeed with one bill per key; NetSuite 400 passes `source_error` through and frees the key | 7 |

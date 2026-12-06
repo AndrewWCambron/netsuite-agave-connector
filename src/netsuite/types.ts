@@ -4,7 +4,7 @@
  * Mappers select dates with TO_CHAR so they arrive as 'YYYY-MM-DD' or 'YYYY-MM-DD HH24:MI:SS'
  * in the account time zone, whatever the NetSuite user's date preference.
  * Later milestones add NsAccountRow, NsItemRow, NsSegmentValueRow, NsBillRow, NsBillLineRow,
- * NsPaymentRow and NsPaymentApplyRow.
+ * NsPaymentRow and NsPaymentApplyRow (M9).
  */
 
 export interface NsVendorRow {
@@ -161,4 +161,32 @@ export interface SuiteQLPage<T> {
   totalResults: number;
   offset: number;
   count: number;
+}
+
+/** transaction of type VendPymt, with the main line's (bank) account. */
+export interface NsPaymentRow {
+  id: string;
+  tranid: string | null;
+  entity: string | null;
+  trandate: string | null;
+  memo: string | null;
+  foreigntotal: string | null;
+  status: string | null;
+  tobeprinted: 'T' | 'F';
+  voided: 'T' | 'F';
+  bankaccount: string | null;
+  /** Display value of settings.paymentMethodField, when configured. */
+  paymentmethod: string | null;
+  datecreated: string;
+  lastmodifieddate: string;
+}
+
+/** previoustransactionlinelink: a payment (nextdoc/nextline) applied to a bill (previousdoc). */
+export interface NsPaymentApplyRow {
+  payment: string;
+  line: string;
+  bill: string | null;
+  amount: string | null;
+  datecreated: string;
+  lastmodifieddate: string;
 }

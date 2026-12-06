@@ -173,10 +173,12 @@ See `design-decisions.md`.
 | `description` | `memo` | |
 | `vendor_id` | `entity` | |
 | `bank_account_id` | `account` (main line) | |
-| `payment_method` | — | `Check` if `tranid` is set and `tobeprinted` or a check number exists, else `Electronic`. Overridable by setting |
+| `status` | `BUILTIN.DF(status)` | `Voided` when `voided = 'T'`; then `total_amount` is `0.00` and there are no line items (NetSuite removes the links) |
+| `payment_method` | — | `Check` if `tobeprinted = 'T'` or `tranid` is a number (check number), else `Electronic`. With `settings.paymentMethodField`, `BUILTIN.DF(t.<field>)` instead |
 | line `ap_invoice_id` | `previoustransactionlinelink.previousdoc` where `nextdoc` = the payment | **(verify** join in a real account) |
-| line `total_amount` | applied amount | |
-| line `discount_taken_amount` | applied discount | |
+| line `total_amount` | `previoustransactionlinelink.foreignamount` | |
+| line `discount_taken_amount` | — | `null` in v1: the link has no discount **(verify** where NetSuite keeps it) |
+| line `source_id` | `nextline` | Agave ID from `<payment id>:<nextline>` |
 
 Edge cases: one payment applied to two bills, a voided payment.
 
