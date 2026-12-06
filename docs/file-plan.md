@@ -98,7 +98,9 @@ export class ApiError extends Error {
 }
 export function errorHandler(err: Error, c: Context<AppEnv>): Response;   // ApiError, ZodError, NetSuiteError → error body
 export function notFoundHandler(c: Context<AppEnv>): Response;                   // 404 not_found in the error body
-export function fromNetSuiteError(err: NetSuiteError): ApiError;                 // added in M3 with NetSuiteError
+export function fromNetSuiteError(err: NetSuiteError): ApiError;
+// 400 → netsuite_rejected (+source_error), 401/403 → netsuite_auth_failed, 404 → not_found,
+// 429/5xx/network → 503 netsuite_unavailable; DeadlineExceededError → 504 timeout
 ```
 
 **`src/middleware/request-log.ts`** (M4)
@@ -257,11 +259,16 @@ export function percentEncode(s: string): string;          // RFC 3986
 export interface NetSuiteClientOptions {
   baseUrl: string; credentials: NetSuiteCredentials; maxConcurrency: number;
   fetch?: typeof fetch; nonce?: () => string; now?: () => number; logger: Logger;
+  deadline?: number;                                   // epoch ms request budget
+  retry?: { attempts?; baseMs?; capMs?; sleep?; random? };
+  semaphore?: Semaphore;                               // default semaphoreFor(accountId, maxConcurrency)
 }
+export const SUITEQL_MAX_LIMIT = 1000;
 export class NetSuiteClient {
   constructor(opts: NetSuiteClientOptions);
-  suiteql<T>(query: string, page: { limit: number; offset: number }): Promise<SuiteQLPage<T>>;
-  suiteqlOne<T>(query: string): Promise<T | null>;
+  // columns: names to fill with null when NetSuite omits them
+  suiteql<T>(query: string, page: { limit: number; offset: number }, columns?: readonly string[]): Promise<SuiteQLPage<T>>;
+  suiteqlOne<T>(query: string, columns?: readonly string[]): Promise<T | null>;
   getRecord<T>(type: string, id: string, opts?: { expandSubResources?: boolean }): Promise<T>;
   createRecord(type: string, body: Record<string, unknown>): Promise<{ id: string }>;   // parses Location header
   updateRecord(type: string, id: string, body: Record<string, unknown>): Promise<void>;
@@ -273,10 +280,15 @@ export function baseUrlFor(accountId: string, override: string | null): string;
 **`src/netsuite/suiteql.ts`** (M3)
 ```ts
 export type SqlLiteral = string & { __brand: 'SqlLiteral' };
+export type SqlOperator = '=' | '!=' | '>' | '>=' | '<' | '<=' | 'IN' | 'NOT IN' | 'LIKE';
+export interface SuiteQLOrder { column: string; dir: 'ASC' | 'DESC'; }           // column: plain identifier
 export function escapeLiteral(value: string | number | boolean | null): SqlLiteral;
 export function toDateLiteral(isoUtc: string, timeZone: string): SqlLiteral;      // TO_DATE('…','YYYY-MM-DD HH24:MI:SS')
-export interface SuiteQLCondition { sql: string; }                                // built only by helpers below
-export function condition(column: string, op: SqlOperator, value: SqlLiteral | SqlLiteral[]): SuiteQLCondition;
+export interface SuiteQLCondition { readonly sql: string; }                       // branded; built only by helpers below
+export function condition(column: string, op: SqlOperator, value: SqlLiteral | SqlLiteral[]): SuiteQLCondition;  // column: plain identifier
+export function isNull(column: string, negate?: boolean): SuiteQLCondition;
+export function and(...conds: SuiteQLCondition[]): SuiteQLCondition;
+export function or(...conds: SuiteQLCondition[]): SuiteQLCondition;
 export class SuiteQLBuilder {
   select(...columns: string[]): this;
   from(table: string, alias?: string): this;
@@ -290,6 +302,8 @@ export class SuiteQLBuilder {
 **`src/netsuite/retry.ts`** (M3)
 ```ts
 export interface RetryOptions { attempts: number; baseMs: number; capMs: number; deadline: number; sleep?: (ms: number) => Promise<void>; random?: () => number; }
+// RetryOptions also takes now?: () => number
+export const DEFAULT_RETRY: { attempts: 3; baseMs: 200; capMs: 2000 };
 export async function withRetry<T>(fn: (attempt: number) => Promise<T>, opts: RetryOptions): Promise<T>;
 export function isRetryable(err: unknown): boolean;        // 429, 500, 502, 503, 504, network
 export function backoffMs(attempt: number, opts: RetryOptions, retryAfterHeader?: string | null): number;
@@ -297,13 +311,16 @@ export function backoffMs(attempt: number, opts: RetryOptions, retryAfterHeader?
 
 **`src/netsuite/semaphore.ts`** (M3)
 ```ts
-export class Semaphore { constructor(max: number); run<T>(fn: () => Promise<T>): Promise<T>; }
+export class Semaphore { constructor(max: number); run<T>(fn: () => Promise<T>): Promise<T>; readonly inFlight: number; }
 export function semaphoreFor(accountId: string, max: number): Semaphore;           // one per account per Lambda instance
 ```
 
 **`src/netsuite/errors.ts`** (M3)
 ```ts
-export class NetSuiteError extends Error { status: number; code: string | null; detail: string; path: string | null; }
+export class NetSuiteError extends Error { status: number; code: string | null; detail: string; path: string | null; retryAfter: string | null; }
+// message is `NetSuite responded <status> <code>`; detail (may quote record values) is never in the message
+export const NETWORK_ERROR_STATUS = 0;                    // NetSuiteError.status when no HTTP response arrived
+export class DeadlineExceededError extends Error {}
 export async function parseNetSuiteError(res: Response): Promise<NetSuiteError>;
 ```
 
@@ -416,7 +433,7 @@ export function memoryIdempotencyStore(): IdempotencyStore;
 | File | Exports | M |
 | --- | --- | --- |
 | `src/lib/money.ts` | `parseMoney(s: string): number` (cents), `formatMoney(cents: number): string`, `sumMoney(values: string[]): string` | 6 |
-| `src/lib/time.ts` | `utcToZone(isoUtc, tz): string`, `zoneToUtc(local, tz): string`, `minusMinutes(isoUtc, n): string`, `dateOnly(iso): string` | 4 |
+| `src/lib/time.ts` | `utcToZone(isoUtc, tz): string` (M3), `zoneToUtc(local, tz): string`, `minusMinutes(isoUtc, n): string`, `dateOnly(iso): string` | 3, 4 |
 | `src/lib/hash.ts` | `sha256Hex(s): string`, `constantTimeEqual(a, b): boolean`, `stableJsonHash(value: unknown): string` | 4 |
 | `src/lib/logger.ts` | `interface Logger { info(event: string, fields?: LogFields): void; warn(...); error(...) }`, `createLogger(base, sink?): Logger` (JSON lines to stdout or `sink`; drops any field named body, row, source_data at any depth) | 1 |
 
@@ -471,6 +488,11 @@ export function memoryIdempotencyStore(): IdempotencyStore;
 | `test/unit/mock-netsuite/db.test.ts` | `toDate`, `toSqlite` | 2 |
 | `test/unit/netsuite/suiteql.test.ts` | Escaping, injection attempts, date literals, builder output | 3 |
 | `test/unit/netsuite/retry.test.ts` | Retries 429/5xx, not 4xx; Retry-After; deadline | 3 |
+| `test/unit/netsuite/client.test.ts` | Signed transient SuiteQL, null filling, retries, deadline, Location parsing, no query text in logs | 3 |
+| `test/unit/netsuite/errors.test.ts` | `parseNetSuiteError` | 3 |
+| `test/unit/netsuite/semaphore.test.ts` | Concurrency cap, per-account instances | 3 |
+| `test/unit/lib/time.test.ts` | `utcToZone` across DST | 3 |
+| `test/e2e/netsuite-client.test.ts` | Client reads the 25 vendors from the mock over HTTP; injection stays a value; 404/401; retries through 429s | 3 |
 | `test/unit/agave/ids.test.ts` | `parseRawId`, UUIDv5 stability | 4 |
 | `test/unit/agave/filters.test.ts` | Operators, unknown fields rejected, overlap applied | 4 |
 | `test/unit/mappers/*.test.ts` | One per mapper: fixtures + edge cases from `docs/field-mapping.md` | 4–9 |
