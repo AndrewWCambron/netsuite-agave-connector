@@ -55,29 +55,53 @@ Depends on `settings.costCodeDesign`. Default `custom_segment`:
 | cost code `code` | `customrecord_<costCodeSegmentId>.name` (code part) | |
 | cost code `name` | segment value description | |
 | cost code `parent_id` | `parent` | Tiered codes |
-| cost type `code`, `name` | `customrecord_<costTypeSegmentId>` | Flat list, e.g. L, M, S, E, O |
+| cost code `project_id` | — | `null` (segments aren't project-scoped) |
+| cost code `status` | `isinactive` | |
+| cost type `code`, `name`, `status` | `customrecord_<costTypeSegmentId>.name`, `description`, `isinactive` | Flat list, e.g. L, M, S, E, O. Used for **every** design; no segment configured → `/cost-types` is empty |
 | line `cost_code_id` / `cost_type_id` | `transactionline.<costCodeSegmentId>` / `<costTypeSegmentId>` | |
 
-Other strategies: `other_charge_item` (items named `{project}-{code}.{type}`, `cost_code_id` derived from the line's item) and `project_task` (`projecttask` records). See `design-decisions.md`.
+`other_charge_item` (item with `itemtype = 'OthCharge'` whose `itemid` starts with a job's `entityid` + `-`):
+
+| Agave | NetSuite | Notes |
+| --- | --- | --- |
+| `code` | `itemid` between `{project number}-` and the last `.` | `P-301-03-100.L` → `03-100`. One record per code **and type**, so a code can repeat |
+| `name` | `displayname` | |
+| `project_id` | the job whose `entityid` prefixes `itemid` | |
+| `parent_id` | — | `null`: no hierarchy |
+| line `cost_code_id` | derived from the line's item | M6 |
+
+`project_task` (`projecttask`, column names **(verify)**):
+
+| Agave | NetSuite | Notes |
+| --- | --- | --- |
+| `code`, `name` | `title` split at the first space when it starts with a code | `03-100 Formwork` → `03-100`, `Formwork`; otherwise `code` is null |
+| `parent_id` | `parent` | |
+| `project_id` | `project` | |
+| `status` | `status` | `Completed` → `Inactive` **(verify)** |
+
+See `design-decisions.md`.
 
 ## Ledger accounts and bank accounts (`account`)
 
 | Agave | NetSuite | Notes |
 | --- | --- | --- |
-| `name` | `acctnumber || ' ' || fullname` | |
+| `name` | `fullname` | Includes parents (`Job Cost : Labor`). **(verify** whether Agave expects the number in `name`) |
+| `number` | `acctnumber` | |
 | `status` | `isinactive` | |
-| `type` | `accttype` | |
-| bank accounts | `account WHERE accttype = 'Bank'` | Read only |
+| `type` | `accttype` | Readable: `COGS` → `Cost of Goods Sold`. Filters accept either form |
+| `description` | `description` | |
+| `parent_id` | `parent` | Ledger account Agave ID |
+| bank accounts | `account WHERE accttype = 'Bank'` | Read only. Own Agave ID type (`bank_account`); `ledger_account_id` points at the same account |
 
 ## Items (`item`)
 
 | Agave | NetSuite | Notes |
 | --- | --- | --- |
 | `name` | `itemid` | |
-| `type` | `itemtype` | `Service`, `OthCharge`, `NonInvtPart`, ... mapped to readable names |
+| `type` | `itemtype` | `OthCharge` → `Other Charge`, `NonInvtPart` → `Non-inventory Item`, ... Filters accept either form (`?type=Service`) |
 | `status` | `isinactive` | |
-| `description` | `purchasedescription` | |
-| `unit_cost` | `cost` | |
+| `description` | `purchasedescription` | Falls back to `displayname` |
+| `unit_cost` | `cost` | Decimal string, decimals kept (`"7.75000"`) |
 | `expense_account_id`, `income_account_id`, `asset_account_id` | `expenseaccount`, `incomeaccount`, `assetaccount` | Agave IDs of ledger accounts |
 
 ## Customers (`customer`) — after v1

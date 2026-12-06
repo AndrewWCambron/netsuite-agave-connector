@@ -62,4 +62,13 @@ describe('seed', () => {
     expect(all("SELECT status FROM transaction WHERE id = 1001")).toEqual([{ status: 'Paid In Full' }]);
     expect(all("SELECT status FROM transaction WHERE id = 1004")).toEqual([{ status: 'Open' }]);
   });
+
+  it('has cost codes for the other_charge_item and project_task designs', () => {
+    const { all } = seeded();
+    expect(all("SELECT itemid FROM item WHERE itemtype = 'OthCharge' AND itemid LIKE 'P-%' ORDER BY id").map((r) => r.itemid))
+      .toEqual(['P-301-03-100.L', 'P-301-03-100.M', 'P-301-03-300.S', 'P-303-09-200.L', 'P-304-26-100.S']);
+    const tasks = all('SELECT id, parent, status FROM projecttask ORDER BY id');
+    expect(tasks.filter((t) => t.parent === null).map((t) => t.id)).toEqual([...SEED_IDS.projectTasks.parents]);
+    expect(tasks.filter((t) => t.status === 'Completed').map((t) => t.id)).toEqual([SEED_IDS.projectTasks.completed]);
+  });
 });

@@ -7,7 +7,12 @@ import { errorHandler, notFoundHandler } from './middleware/errors.js';
 import { requestLogMiddleware } from './middleware/request-log.js';
 import type { NetSuiteCredentials } from './netsuite/auth.js';
 import { baseUrlFor, NetSuiteClient } from './netsuite/client.js';
+import { registerBankAccountRoutes } from './routes/bank-accounts.js';
+import { registerCostCodeRoutes } from './routes/cost-codes.js';
+import { registerCostTypeRoutes } from './routes/cost-types.js';
 import { registerHealthRoutes } from './routes/health.js';
+import { registerItemRoutes } from './routes/items.js';
+import { registerLedgerAccountRoutes } from './routes/ledger-accounts.js';
 import { registerProjectRoutes } from './routes/projects.js';
 import { registerVendorRoutes } from './routes/vendors.js';
 import type { Account, AccountStore } from './store/accounts.js';
@@ -52,6 +57,11 @@ export function createApp(deps: Deps): Hono<AppEnv> {
   app.use('*', authMiddleware(deps));
   registerVendorRoutes(app);
   registerProjectRoutes(app);
+  registerCostCodeRoutes(app);
+  registerCostTypeRoutes(app);
+  registerLedgerAccountRoutes(app);
+  registerBankAccountRoutes(app);
+  registerItemRoutes(app);
 
   app.notFound(notFoundHandler);
   app.onError(errorHandler);

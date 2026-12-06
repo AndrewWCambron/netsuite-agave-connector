@@ -82,3 +82,33 @@ export const ADDRESS_OUTPUT = ['addr1', 'addr2', 'city', 'state', 'zip', 'countr
 export function entityNameExpr(alias: string): SqlExpr {
   return expr(`NVL(${alias}.companyname, ${alias}.firstname || ${escapeLiteral(' ')} || ${alias}.lastname)`);
 }
+
+/** Agave ID of a referenced record (queued for IdMap), or null. */
+export function refId(ctx: MapContext, objectType: ObjectType, netsuiteId: string | null): string | null {
+  return ctx.ids.agaveId(objectType, nullIfEmpty(netsuiteId));
+}
+
+/** NetSuite number text → decimal string ("165" stays, ".5" → "0.5"), or null. */
+export function decimalOrNull(v: string | null): string | null {
+  const s = nullIfEmpty(v)?.trim() ?? null;
+  if (s === null) return null;
+  const fixed = s.replace(/^(-?)\./, '$10.');
+  return /^-?\d+(\.\d+)?$/.test(fixed) ? fixed : null;
+}
+
+/** Bidirectional map of NetSuite codes ↔ readable names, for type fields and their filters. */
+export function codeNames(names: Record<string, string>): {
+  toName(code: string | null): string | null;
+  /** Filter value: a readable name or a raw code → the code; unknown → null (400). */
+  toCode(value: string | number | boolean | null): string | null;
+} {
+  const byName = new Map(Object.entries(names).map(([code, name]) => [name.toLowerCase(), code]));
+  return {
+    toName: (code) => (code === null ? null : (names[code] ?? code)),
+    toCode: (value) => {
+      if (typeof value !== 'string') return null;
+      if (Object.hasOwn(names, value)) return value;
+      return byName.get(value.toLowerCase()) ?? null;
+    },
+  };
+}

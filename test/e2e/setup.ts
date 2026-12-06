@@ -71,7 +71,12 @@ function listen(fetchFn: (req: Request) => Response | Promise<Response>): Promis
 }
 
 /** Starts mock NetSuite and the connector on random ports with memory stores and one seeded account. */
-export async function startStack(opts: { mock?: Partial<MockOptions>; visibilityDelaySeconds?: number; env?: NodeJS.ProcessEnv } = {}): Promise<Stack> {
+export async function startStack(opts: {
+  mock?: Partial<MockOptions>;
+  visibilityDelaySeconds?: number;
+  env?: NodeJS.ProcessEnv;
+  settings?: Partial<AccountSettings>;
+} = {}): Promise<Stack> {
   const credentials = loadMockCredentials();
   const delay = opts.visibilityDelaySeconds ?? 0;
   const db = openDb(':memory:', { delaySeconds: () => delay });
@@ -92,7 +97,7 @@ export async function startStack(opts: { mock?: Partial<MockOptions>; visibility
         clientSecretHash: sha256Hex(HEADERS['Client-Secret']),
         netsuiteAccountId: credentials.accountId,
         secretArn,
-        settings: SETTINGS,
+        settings: { ...SETTINGS, ...opts.settings },
       },
     }),
     secrets: memorySecretStore({ [secretArn]: credentials }),

@@ -133,6 +133,19 @@ CREATE TABLE IF NOT EXISTS ns_customrecord_cseg_cost_type (
   _written_at INTEGER NOT NULL DEFAULT 0
 );
 
+-- Project tasks (cost codes when costCodeDesign = project_task). status holds display text.
+CREATE TABLE IF NOT EXISTS ns_projecttask (
+  id INTEGER PRIMARY KEY,
+  title TEXT NOT NULL,
+  project INTEGER NOT NULL REFERENCES ns_job(id),
+  parent INTEGER REFERENCES ns_projecttask(id),
+  status TEXT NOT NULL DEFAULT 'Not Started',
+  externalid TEXT UNIQUE,
+  createddate TEXT NOT NULL,
+  lastmodifieddate TEXT NOT NULL,
+  _written_at INTEGER NOT NULL DEFAULT 0
+);
+
 -- type: VendBill, VendCred, VendPymt, PurchOrd. status holds display text.
 CREATE TABLE IF NOT EXISTS ns_transaction (
   id INTEGER PRIMARY KEY,
