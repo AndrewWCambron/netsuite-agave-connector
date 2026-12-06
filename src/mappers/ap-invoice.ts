@@ -10,8 +10,10 @@ import { projectMapper } from './project.js';
 import { validateRetainage, validateTotals, type RetainageCheckLine } from './retainage.js';
 import { vendorMapper } from './vendor.js';
 import {
-  baseFields, codeNames, copySourceData, decimalOrNull, nullIfEmpty, refId, selectDate, selectDateTime, toUtc,
+  baseFields, codeNames, copySourceData, decimalOrNull, nullIfEmpty, refId, restDateTime, selectDate, selectDateTime, toUtc,
 } from './shared.js';
+
+export { restDateTime } from './shared.js';
 import type { AccountSettings, LineItemMapper, MapContext, ReferenceRequest, ResolvedRefs, WritableMapper } from './types.js';
 
 export const BILL_TYPES = codeNames({ VendBill: 'Vendor Bill', VendCred: 'Vendor Credit' });
@@ -327,17 +329,6 @@ const sublist = (v: unknown): Rec[] => {
   const items = (v as { items?: unknown } | undefined)?.items;
   return Array.isArray(items) ? (items as Rec[]) : [];
 };
-
-/** REST datetimes are ISO with an offset; a bare 'YYYY-MM-DD HH:MM:SS' is account-zone time. */
-export function restDateTime(v: unknown, ctx: MapContext): string | null {
-  const s = textOf(v);
-  if (s === null) return null;
-  if (/[zZ]|[+-]\d{2}:?\d{2}$/.test(s)) {
-    const d = new Date(s);
-    return Number.isNaN(d.getTime()) ? null : `${d.toISOString().slice(0, 19)}Z`;
-  }
-  return toUtc(s.replace('T', ' ').slice(0, 19), ctx);
-}
 
 /** REST numbers → money string (via text, never float arithmetic). */
 function restMoney(v: unknown): string {

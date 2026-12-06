@@ -6,10 +6,13 @@ import type { LineItemMapper, MapContext, Mapper, WritableMapper } from '../mapp
 import { stableJsonHash } from '../lib/hash.js';
 import { isDuplicateRecord } from '../netsuite/errors.js';
 import type { IdempotentResult } from '../store/idempotency.js';
-import { deriveIdempotencyKey, externalIdFor, withIdempotency, type IdempotencyDeps } from './idempotency.js';
+import { deriveIdempotencyKey, externalIdFor, IDEMPOTENCY_KEY_PATTERN, withIdempotency, type IdempotencyDeps } from './idempotency.js';
 import { resolveReferences } from './references.js';
 import { MAX_PER_PAGE } from '../agave/schemas/common.js';
-import { ApiError } from '../middleware/errors.js';
+import { ApiError, toApiError } from '../middleware/errors.js';
+import { MAX_BULK_RECORDS, type BulkItemResult, type BulkWriteBody, type BulkWriteResult } from '../agave/schemas/bulk.js';
+import type { z } from 'zod';
+import type { Logger } from '../lib/logger.js';
 import { applyOverlap, changeQuerySince, listDeleted } from './change-query.js';
 
 function mapContext(ctx: RequestContext): MapContext {
@@ -122,17 +125,19 @@ export async function showLineItem<R, A>(parent: Mapper<R, A>, ctx: RequestConte
  * idempotency key → create with externalId agave-<key> → read back through REST. Nothing is
  * written to NetSuite until every reference exists and every rule passes.
  */
-export async function createResource<R, A, C>(
-  mapper: WritableMapper<R, A, C>,
+export async function createResource<R, A, C, U>(
+  mapper: WritableMapper<R, A, C, U>,
   ctx: RequestContext,
   deps: IdempotencyDeps,
   path: string,
   body: C,
+  /** Bulk creates pass a key per record; otherwise from the Idempotency-Key header or the body. */
+  idempotencyKey?: string,
 ): Promise<{ item: A; replayed: boolean }> {
   const refs = await resolveReferences(ctx, mapper.referencesOf(body, ctx.settings));
   mapper.validate?.(body, refs, ctx.settings);
 
-  const key = deriveIdempotencyKey(ctx, 'POST', path, body);
+  const key = idempotencyKey ?? deriveIdempotencyKey(ctx, 'POST', path, body);
   const externalId = externalIdFor(key);
   const type = mapper.restRecordType;
   const done = (netsuiteId: string): IdempotentResult => ({ netsuiteId, agaveId: ctx.ids.agaveId(mapper.objectType, netsuiteId) as string });
@@ -160,4 +165,106 @@ export async function createResource<R, A, C>(
   const item = mapper.fromRecord(record, mapContext(ctx), body, refs);
   await ctx.ids.flush();
   return { item, replayed };
+}
+
+/**
+ * Partial update (PUT): only the sent fields change. Reads the current REST record first
+ * (for scope and sublist line IDs), PATCHes, and returns the record read back.
+ * A PATCH with the same values is harmless to repeat, so updates skip the idempotency table.
+ */
+export async function updateResource<R, A, C, U>(mapper: WritableMapper<R, A, C, U>, ctx: RequestContext, rawId: string, body: U): Promise<A> {
+  if (!mapper.toNetSuiteUpdate) throw new ApiError(405, 'method_not_allowed', `${mapper.objectType} records can't be updated`);
+  const netsuiteId = await resolveId(ctx, mapper.objectType, rawId);
+  const type = mapper.restRecordType;
+  const current = await ctx.netsuite.getRecord<Record<string, unknown>>(type, netsuiteId, { expandSubResources: true });
+  if (mapper.inScope && !mapper.inScope(current, ctx.settings)) throw new ApiError(404, 'not_found', `No ${mapper.objectType} with id ${rawId}`);
+
+  const refs = await resolveReferences(ctx, mapper.referencesOf(body, ctx.settings));
+  const patch = mapper.toNetSuiteUpdate(body, refs, ctx.settings, current);
+  let record = current;
+  if (Object.keys(patch).length > 0) {
+    await ctx.netsuite.updateRecord(type, netsuiteId, patch);
+    record = await ctx.netsuite.getRecord<Record<string, unknown>>(type, netsuiteId, { expandSubResources: true });
+  }
+  const item = mapper.fromRecord(record, mapContext(ctx), body, refs);
+  await ctx.ids.flush();
+  return item;
+}
+
+/** Records still waiting when less than this remains of the request budget are answered with `timeout`. */
+export const BULK_START_MARGIN_MS = 5000;
+const BULK_CONCURRENCY = 4;
+
+export interface BulkSchemas<C, U> {
+  create: z.ZodType<C>;
+  /** An update item: the update fields plus `id`. */
+  update: z.ZodType<U & { id: string }>;
+}
+
+/**
+ * PATCH /<resource> with { creates, updates }. Every record gets its own result, in request
+ * order; one bad record never fails the others. Each create has its own idempotency key
+ * (`<Idempotency-Key>:c<index>`, or a hash of that record), so re-sending a bulk request
+ * creates nothing twice.
+ */
+export async function bulkWriteResource<R, A, C, U>(
+  mapper: WritableMapper<R, A, C, U>,
+  ctx: RequestContext,
+  deps: IdempotencyDeps & { logger: Logger },
+  path: string,
+  body: BulkWriteBody,
+  schemas: BulkSchemas<C, U>,
+): Promise<BulkWriteResult<A>> {
+  if (body.creates.length + body.updates.length > MAX_BULK_RECORDS) {
+    throw new ApiError(400, 'invalid_request', `At most ${MAX_BULK_RECORDS} records per request`);
+  }
+  if (ctx.idempotencyKey !== null && !IDEMPOTENCY_KEY_PATTERN.test(ctx.idempotencyKey)) {
+    throw new ApiError(400, 'invalid_request', 'Idempotency-Key must be 1-64 characters of A-Z, a-z, 0-9, . _ : -');
+  }
+  const perRecordCtx: RequestContext = { ...ctx, idempotencyKey: null };
+
+  const tasks: Array<{ kind: 'creates' | 'updates'; index: number; run: () => Promise<A> }> = [
+    ...body.creates.map((raw, index) => ({
+      kind: 'creates' as const, index,
+      run: async () => {
+        const record = schemas.create.parse(raw);
+        const key = ctx.idempotencyKey !== null ? `${ctx.idempotencyKey}:c${index}` : deriveIdempotencyKey(perRecordCtx, 'POST', path, record);
+        return (await createResource(mapper, ctx, deps, path, record, key)).item;
+      },
+    })),
+    ...body.updates.map((raw, index) => ({
+      kind: 'updates' as const, index,
+      run: async () => {
+        const { id, ...fields } = schemas.update.parse(raw);
+        return updateResource(mapper, ctx, id, fields as unknown as U);
+      },
+    })),
+  ];
+
+  const result: BulkWriteResult<A> = { creates: [], updates: [] };
+  let next = 0;
+  const worker = async (): Promise<void> => {
+    while (next < tasks.length) {
+      const task = tasks[next++] as (typeof tasks)[number];
+      let outcome: BulkItemResult<A>;
+      if (ctx.deadline - deps.now() < BULK_START_MARGIN_MS) {
+        outcome = { index: task.index, status: 'error', error: { code: 'timeout', message: 'Not attempted: the request ran out of time; send this record again' } };
+      } else {
+        try {
+          outcome = { index: task.index, status: 'success', data: await task.run() };
+        } catch (err) {
+          const api = toApiError(err);
+          if (api.status >= 500) {
+            deps.logger.error('bulk_record_failed', { kind: task.kind, index: task.index, status: api.status, code: api.code, error: err instanceof Error ? err.name : 'unknown' });
+          }
+          outcome = { index: task.index, status: 'error', error: api.toBody().error };
+        }
+      }
+      result[task.kind].push(outcome);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(BULK_CONCURRENCY, tasks.length) }, worker));
+  result.creates.sort((a, b) => a.index - b.index);
+  result.updates.sort((a, b) => a.index - b.index);
+  return result;
 }

@@ -8,6 +8,7 @@ A Hono app that imitates the parts of NetSuite's REST API the connector uses, so
 - `POST /services/rest/record/v1/{type}` returns **204** with `Location: <base>/services/rest/record/v1/{type}/{id}`. Reject a duplicate `externalId` for the same type with 400 and an `o:errorDetails` entry.
 - `GET` and `PATCH /services/rest/record/v1/{type}/{id}` as NetSuite does (404 when missing). `{id}` may be `eid:<externalId>`. Datetimes in REST records are ISO UTC (`2026-12-06T20:47:04Z`); tables hold account-zone text (`America/Los_Angeles`).
 - Duplicate externalId on create → 400 with `o:errorCode` `DUP_RCRD`. Bad references → 400 `INVALID_KEY_OR_REF` naming the field.
+- Vendors: create and PATCH (`writeVendor`). Unknown body fields are ignored, as NetSuite does. Phone/fax with fewer than 7 digits or a malformed email → 400 `USER_ERROR`; duplicate `entityId` → 400 `DUP_ENTITY`. `addressBook.items` lines with an `id` edit that address, others are added. `GET` returns `addressBook` (items only with `expandSubResources=true`).
 - Verify the OAuth 1.0a HMAC-SHA256 signature using the credentials in `seed/credentials.json`; 401 if it doesn't match. Reuse the connector's signing code to build the expected signature, but compare independently.
 - Error bodies use NetSuite's format (see `src/netsuite/CLAUDE.md`).
 

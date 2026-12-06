@@ -30,6 +30,12 @@ Agave field names come from Agave's Postman collection (`postman/AgaveAPI-2024-0
 | `address.street_1`, `street_2`, `city`, `state`, `postal_code`, `country` | `entityaddress.addr1`, `addr2`, `city`, `state`, `zip`, `country` | Join on the default billing address (`vendor.defaultbillingaddress`). No address → `address: null` |
 | bulk write `PATCH /vendors` `{creates[], updates[]}` | one REST call per record | Per-record results |
 
+**Writes (`POST /vendors`, `PUT /vendors/{id}`, `PATCH /vendors`):**
+- REST fields: `name` → `companyName` (person vendors: `firstName` = first word, `lastName` = the rest), `alternate_name` → `entityId` (NetSuite numbers the vendor if absent), `email`, `phone`, `fax`, `website` → `url`, `tax_number` → `taxIdNum`, `status` → `isInactive`. Create sets `subsidiary` from settings and `externalId = agave-<key>`.
+- `address` → `addressBook.items[]`: create adds one line, default billing and shipping; update edits the default billing line in place by its line `id` (other addresses kept), or adds one. `country` is a two-letter code → `{ id }`. **(verify** address book PATCH in a real account)
+- `PUT` is partial: only sent fields change; `null` clears `email`, `phone`, `fax`, `website`, `tax_number`, address parts **(verify** NetSuite REST clears on `null`). `name`, `alternate_name`, `status` and `address` can't be cleared.
+- Bulk: HTTP 200, `{ creates: [{ index, status: "success", data } | { index, status: "error", error }], updates: [...] }` in request order **(verify** against Agave's response shape). At most 50 records. Records not started 5 s before the deadline → `timeout`.
+
 Edge cases to test: person vendor, inactive vendor, vendor without address, update by `source_id:`.
 
 ## Projects (`job`)

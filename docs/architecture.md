@@ -34,6 +34,11 @@ Caller ──HTTPS──▶ API Gateway ──▶ Connector Lambda ──signed 
 8. The idempotency record is marked done with the bill's IDs (TTL 24 h). A failure marks it failed with only the error code and message.
 9. The bill is read back with `GET …/vendorBill/{id}?expandSubResources=true` and mapped by `mapper.fromRecord`; IDs for the bill and its lines go to IdMap. Lines come back item sublist first, then expense sublist (NetSuite keeps two sublists).
 
+## Update and bulk workflow (vendors, M8)
+
+- `PUT /<resource>/{id}`: resolve the ID → `GET` the REST record (expanded) for scope and sublist line IDs → `mapper.toNetSuiteUpdate` (only sent fields) → `PATCH` → `GET` again → `fromRecord`. Updates skip the idempotency table: repeating a PATCH with the same values is harmless.
+- `PATCH /<resource>` `{ creates, updates }`: each record runs the create or update path on its own, 4 at a time, and gets its own result (`success` + data, or `error`). A bad record never fails the request. Each create has its own idempotency key, `<Idempotency-Key>:c<index>` (or a hash of that record), so re-sending the bulk request creates nothing twice. Records not started 5 s before the request deadline come back as `timeout`.
+
 ## Change queries
 
 - Callers keep their own "last synced" time and pass `source_update_time >= <time>` as a filter. The connector stores no cursor.

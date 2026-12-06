@@ -79,14 +79,21 @@ export interface ResolvedRef { netsuiteId: string; row: unknown; }
 /** JSON path (e.g. `line_items[2].item_id`) → resolved reference. */
 export type ResolvedRefs = Map<string, ResolvedRef>;
 
-export interface WritableMapper<Row, Agave, Create> extends Mapper<Row, Agave> {
+export interface WritableMapper<Row, Agave, Create, Update = never> extends Mapper<Row, Agave> {
   /** NetSuite REST record type, e.g. 'vendorBill'. */
   restRecordType: string;
-  referencesOf(body: Create, settings: AccountSettings): ReferenceRequest[];
+  referencesOf(body: Create | Update, settings: AccountSettings): ReferenceRequest[];
   /** Throws ApiError(422) on business-rule violations; runs after references resolve and before anything is written. */
   validate?(body: Create, refs: ResolvedRefs, settings: AccountSettings): void;
   /** REST body without externalId (the service adds it). source_data keys are copied on top (rule 11). */
   toNetSuite(body: Create, refs: ResolvedRefs, settings: AccountSettings): Record<string, unknown>;
   /** The response after a write, from the REST record (SuiteQL can lag new records by minutes). */
-  fromRecord(record: Record<string, unknown>, ctx: MapContext, body: Create, refs: ResolvedRefs): Agave;
+  fromRecord(record: Record<string, unknown>, ctx: MapContext, body: Create | Update, refs: ResolvedRefs): Agave;
+  /**
+   * PATCH body for a partial update (M8). `current` is the REST record with sublists expanded;
+   * an empty result means nothing to change. Absent → the object can't be updated.
+   */
+  toNetSuiteUpdate?(body: Update, refs: ResolvedRefs, settings: AccountSettings, current: Record<string, unknown>): Record<string, unknown>;
+  /** False when a record exists in NetSuite but is outside this account's scope (e.g. another subsidiary) → 404. */
+  inScope?(record: Record<string, unknown>, settings: AccountSettings): boolean;
 }

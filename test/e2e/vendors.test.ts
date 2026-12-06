@@ -151,3 +151,112 @@ describe('logging', () => {
     expect(request).toMatchObject({ method: 'GET', route: '/vendors', status: 200, accountId: 'acct_e2e', netsuiteCalls: 1 });
   });
 });
+
+// ---------------------------------------------------------------------------------------------
+// Writes (M8). Own stack, so the read tests above keep their counts.
+
+describe('vendor writes', () => {
+  let w: Stack;
+  beforeAll(async () => { w = await startStack(); });
+  afterAll(async () => { await w.close(); });
+  type Bulk = { creates: Array<{ index: number; status: string; data?: V; error?: ErrorResponse['error'] }>; updates: Bulk['creates'] };
+  const vendorRow = (id: string) => w.db.prepare('SELECT * FROM ns_vendor WHERE id = ?').get(Number(id)) as Record<string, unknown> | undefined;
+  const vendorCount = () => (w.db.prepare('SELECT COUNT(*) AS n FROM ns_vendor').get() as { n: number }).n;
+
+  it('POST /vendors creates a vendor with an address (the collection example)', async () => {
+    const res = await w.json<V & ErrorResponse>('/vendors', {
+      method: 'POST', headers: { 'Idempotency-Key': 'v-create-1' },
+      body: { address: { street_1: 'Main St', city: 'Reno', state: 'CA', postal_code: '89434' }, phone: '(555) 010-2030', name: 'PA Acme Concrete', website: 'https://acme.example' },
+    });
+    expect(res.status).toBe(201);
+    expect(Vendor.safeParse(res.body).success).toBe(true);
+    expect(res.body).toMatchObject({
+      name: 'PA Acme Concrete', phone: '(555) 010-2030', website: 'https://acme.example', status: 'Active',
+      address: { street_1: 'Main St', city: 'Reno', state: 'CA', postal_code: '89434' },
+    });
+    expect(res.body.id).toBe(w.agaveId('vendor', res.body.source_id));
+    expect(vendorRow(res.body.source_id)).toMatchObject({ externalid: 'agave-v-create-1', subsidiary: 1 });
+    // Same key → same vendor; the list (SuiteQL) shows it with the same ID.
+    const again = await w.call('/vendors', { method: 'POST', headers: { 'Idempotency-Key': 'v-create-1' }, body: { address: { street_1: 'Main St', city: 'Reno', state: 'CA', postal_code: '89434' }, phone: '(555) 010-2030', name: 'PA Acme Concrete', website: 'https://acme.example' } });
+    expect(again.headers.get('Idempotent-Replayed')).toBe('true');
+    const shown = await w.json<V>(`/vendors/${res.body.id}`);
+    expect(shown.body).toMatchObject({ name: 'PA Acme Concrete', address: { city: 'Reno' } });
+  });
+
+  it('rejects bad input with 400 and NetSuite rejections with source_error', async () => {
+    expect((await w.json<ErrorResponse>('/vendors', { method: 'POST', body: { phone: '555' } })).status).toBe(400);
+    expect((await w.json<ErrorResponse>('/vendors', { method: 'POST', body: { name: 'X', address: { country: 'USA' } } })).status).toBe(400);
+    const before = vendorCount();
+    const res = await w.json<ErrorResponse>('/vendors', { method: 'POST', body: { name: 'Bad Phone Co', phone: '12' } });
+    expect(res.status).toBe(400);
+    expect(res.body.error).toMatchObject({ code: 'netsuite_rejected', source_error: 'Phone numbers should have seven digits or more.' });
+    expect(vendorCount()).toBe(before);
+  });
+
+  it('PUT /vendors/{id} changes only the sent fields and keeps the address', async () => {
+    const before = (await w.json<V>('/vendors/source_id:101')).body;
+    expect(before.address).not.toBeNull();
+    const res = await w.json<V>('/vendors/source_id:101', { method: 'PUT', body: { name: 'Vendor 101 (updated)', fax: null, address: { postal_code: '99999' } } });
+    expect(res.status).toBe(200);
+    expect(res.body).toMatchObject({ ...before, name: 'Vendor 101 (updated)', fax: null, source_update_time: expect.any(String), address: { ...before.address, postal_code: '99999' } });
+    expect((w.db.prepare('SELECT COUNT(*) AS n FROM ns_entityaddress WHERE nkey = ?').get(vendorRow('101')?.defaultbillingaddress as number) as { n: number }).n).toBe(1);
+    // By Agave ID too; an empty body changes nothing.
+    expect((await w.json<V>(`/vendors/${before.id}`, { method: 'PUT', body: {} })).body.name).toBe('Vendor 101 (updated)');
+  });
+
+  it('PUT renames a person vendor through first and last name, and 404s unknown vendors', async () => {
+    const person = w.db.prepare(`SELECT id FROM ns_vendor WHERE isperson = 'T' LIMIT 1`).get() as { id: number };
+    const res = await w.json<V>(`/vendors/source_id:${person.id}`, { method: 'PUT', body: { name: 'Maria del Carmen Lopez', status: 'Inactive' } });
+    expect(res.body).toMatchObject({ name: 'Maria del Carmen Lopez', status: 'Inactive' });
+    expect(vendorRow(String(person.id))).toMatchObject({ firstname: 'Maria', lastname: 'del Carmen Lopez', companyname: null, isinactive: 'T' });
+    expect((await w.json<ErrorResponse>('/vendors/source_id:999999', { method: 'PUT', body: { name: 'x' } })).status).toBe(404);
+    expect((await w.json<ErrorResponse>('/vendors/00000000-0000-5000-8000-000000000000', { method: 'PUT', body: { name: 'x' } })).status).toBe(404);
+  });
+
+  it("PATCH /vendors: Agave's bulk example returns per-record results and the good records exist", async () => {
+    const good = (n: number) => ({
+      address: { street_1: `Fave Street ${n}`, country: 'US', city: `San Francisco ${n}`, postal_code: `${n}`.repeat(5) },
+      alternate_name: `Test ${n}`, email: `email${n}@email.com`, fax: `1-${n}${n}${n}-${n}${n}${n}-${n}${n}${n}${n}`, name: `Liam Test ${n}`,
+      phone: `1-${n}${n}${n}-222-${n}${n}${n}${n}`, tax_number: `${n}`.repeat(9), website: `https://www.liamtest${n}.com`,
+      source_data: { comments: 'business_register: ein' },
+    });
+    const body = {
+      creates: [good(1), { name: 'Liam vendor that should fail', source_data: { phone: 'asdfasdfasdfasdfasdf' } }, good(2)],
+      updates: [
+        { id: 'source_id:102', email: 'contact+edited1@agaveapi.com' },
+        { id: 'source_id:123123123123123', name: 'Update should Fail' },
+        { id: 'source_id:103', email: 'contact+edited2@agaveapi.com' },
+      ],
+    };
+    const before = vendorCount();
+    const res = await w.json<Bulk>('/vendors', { method: 'PATCH', body, headers: { 'Idempotency-Key': 'bulk-1' } });
+    expect(res.status).toBe(200);
+    expect(res.body.creates.map((r) => [r.index, r.status])).toEqual([[0, 'success'], [1, 'error'], [2, 'success']]);
+    expect(res.body.creates[1]?.error).toMatchObject({ code: 'netsuite_rejected', source_error: 'Phone numbers should have seven digits or more.' });
+    expect(res.body.updates.map((r) => [r.index, r.status])).toEqual([[0, 'success'], [1, 'error'], [2, 'success']]);
+    expect(res.body.updates[1]?.error?.code).toBe('not_found');
+    expect(vendorCount()).toBe(before + 2);
+
+    for (const [i, n] of [[0, 1], [2, 2]] as const) {
+      const data = res.body.creates[i]?.data as V;
+      expect(Vendor.safeParse(data).success).toBe(true);
+      expect(data).toMatchObject({ name: `Liam Test ${n}`, alternate_name: `Test ${n}`, tax_number: `${n}`.repeat(9), address: { country: 'US', city: `San Francisco ${n}` } });
+      expect(vendorRow(data.source_id)).toMatchObject({ externalid: `agave-bulk-1:c${i}`, entityid: `Test ${n}` });
+    }
+    expect((await w.json<V>('/vendors/source_id:102')).body.email).toBe('contact+edited1@agaveapi.com');
+    expect((await w.json<V>('/vendors/source_id:103')).body.email).toBe('contact+edited2@agaveapi.com');
+
+    // Sending the same bulk request again creates nothing new.
+    const again = await w.json<Bulk>('/vendors', { method: 'PATCH', body, headers: { 'Idempotency-Key': 'bulk-1' } });
+    expect(again.body.creates[0]?.data?.id).toBe(res.body.creates[0]?.data?.id);
+    expect(vendorCount()).toBe(before + 2);
+  });
+
+  it('PATCH /vendors reports invalid records per record and rejects bad envelopes', async () => {
+    const res = await w.json<Bulk>('/vendors', { method: 'PATCH', body: { creates: [{ email: 'no-name@example.com' }], updates: [{ name: 'no id' }] } });
+    expect(res.status).toBe(200);
+    expect([res.body.creates[0]?.error?.code, res.body.updates[0]?.error?.code]).toEqual(['invalid_request', 'invalid_request']);
+    expect((await w.json<ErrorResponse>('/vendors', { method: 'PATCH', body: {} })).status).toBe(400);
+    expect((await w.json<ErrorResponse>('/vendors', { method: 'PATCH', body: { creates: Array.from({ length: 51 }, () => ({ name: 'x' })) } })).status).toBe(400);
+  });
+});

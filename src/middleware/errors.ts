@@ -45,7 +45,8 @@ export function fromNetSuiteError(err: NetSuiteError): ApiError {
   return new ApiError(400, 'netsuite_rejected', 'NetSuite rejected the request', err.detail || undefined);
 }
 
-function toApiError(err: Error): ApiError {
+/** Any thrown error → the caller-facing ApiError (unknown errors become a bare 500). */
+export function toApiError(err: unknown): ApiError {
   if (err instanceof ApiError) return err;
   if (err instanceof ZodError) return new ApiError(400, 'invalid_request', z.prettifyError(err));
   if (err instanceof HTTPException) {
