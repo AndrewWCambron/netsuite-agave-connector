@@ -34,7 +34,7 @@ Work top to bottom. Each milestone ends with something that runs. Tick a box onl
   `POST /vendors`, `PUT /vendors/{id}`, `PATCH /vendors` bulk write with per-record results.
   Done when: the bulk example from Agave's collection (two good creates, one failing create, updates) returns per-record results and the good records exist.
 
-- [ ] **9. AP payments: read**
+- [x] **9. AP payments: read**
   `GET /ap-payments`, `/ap-payments/{id}`, `/ap-payments/{id}/line-items`.
   Done when: a seeded payment applied to two bills returns two line items with the right `ap_invoice_id` values.
 
