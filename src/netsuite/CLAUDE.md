@@ -37,6 +37,10 @@ Retry on 429, 500, 502, 503, 504 and network errors. Exponential backoff with fu
 
 NetSuite limits concurrent requests per account. `NetSuiteClient` takes a per-account semaphore (default 4 in-flight calls per Lambda instance).
 
+## Missing columns
+
+SuiteQL omits null columns from each item. Pass the selected column names as `columns` to `suiteql()` / `suiteqlOne()` so they come back as `null` instead of missing.
+
 ## Errors (errors.ts)
 
 NetSuite errors look like `{ "type", "title", "status", "o:errorDetails": [{ "detail", "o:errorCode", "o:errorPath"? }] }`. `parseNetSuiteError` turns them into `NetSuiteError` with `status`, `code`, `detail`. Services convert that to `ApiError` with `source_error` set to the original detail.

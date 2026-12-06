@@ -10,7 +10,7 @@ Work top to bottom. Each milestone ends with something that runs. Tick a box onl
   `mock-netsuite/`: SQLite schema, deterministic seed, SuiteQL endpoint, record endpoints, NetSuite-style errors, signature check, chaos settings.
   Done when: a signed `POST /services/rest/query/v1/suiteql` with `SELECT id, companyname FROM vendor` returns the 25 seeded vendors in pages; a request without `Prefer: transient` gets 400; a bad signature gets 401.
 
-- [ ] **3. NetSuite client**
+- [x] **3. NetSuite client**
   `src/netsuite/`: OAuth 1.0a HMAC-SHA256 signing, `NetSuiteClient` (suiteql paging, get, create, update), `withRetry`, error parsing, `SuiteQLBuilder` with escaping.
   Done when: unit tests cover signing against a known vector, escaping (including injection attempts), retry on 429/5xx and no retry on 400; the client reads vendors from the running mock.
 
