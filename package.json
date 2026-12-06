@@ -7,10 +7,11 @@
     "node": ">=24"
   },
   "workspaces": [
-    "infra"
+    "infra",
+    "mock-netsuite"
   ],
   "scripts": {
-    "dev": "tsx watch src/local.ts",
+    "dev": "tsx watch scripts/dev.ts",
     "typecheck": "tsc --noEmit",
     "lint": "eslint .",
     "test": "vitest run --project unit",
