@@ -603,7 +603,6 @@ export function memoryIdempotencyStore(): IdempotencyStore & { records: Map<stri
 | `test/unit/agave/openapi.test.ts` | Every served route documented, refs resolve, money is a string | 10 |
 | `test/unit/routes/request.test.ts` | `isOnlyLineComments` | 10 |
 | `test/e2e/docs.test.ts` | `/openapi.json` and `/docs` without credentials; comment-only GET bodies | 10 |
-| `docs/demo-script.md` | The 2-minute demo walkthrough | 10 |
 | `test/e2e/resilience.test.ts` | 30% 429s (seeded) still succeed with one bill per key; NetSuite 400 passes `source_error` through and frees the key | 7 |
 
 ## postman/
