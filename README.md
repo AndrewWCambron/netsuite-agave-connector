@@ -8,7 +8,7 @@ A NetSuite source-system connector that speaks [Agave's](https://www.agaveapi.co
 
 [![CI](https://github.com/AndrewWCambron/netsuite-agave-connector/actions/workflows/ci.yml/badge.svg)](https://github.com/AndrewWCambron/netsuite-agave-connector/actions/workflows/ci.yml)
 
-**Demo video:** _link_ · **API docs:** `/docs` (Swagger UI) and `/openapi.json` when running
+**API docs:** `/docs` (Swagger UI) and `/openapi.json` when running
 
 ## What it does
 
@@ -104,7 +104,9 @@ COLLECTION_URL=<ApiUrl output> COLLECTION_CLIENT_ID=... COLLECTION_CLIENT_SECRET
 npm run destroy   # removes both stacks and their tables
 ```
 
-The `dev` stage deploys the mock and points the connector at it. Pass `-c netsuiteBaseUrlOverride=<url>` or `-c stage=prod` to deploy against real NetSuite instead. The mock's database lives in memory in a single Lambda instance, so demo writes disappear when it recycles. The walkthrough recorded for the demo is in [docs/demo-script.md](docs/demo-script.md).
+The `dev` stage deploys the mock and points the connector at it. Pass `-c netsuiteBaseUrlOverride=<url>` or `-c stage=prod` to deploy against real NetSuite instead. The mock's database lives in memory in a single Lambda instance, so demo writes disappear when it recycles.
+
+CI runs `cdk synth` on every push, which bundles both Lambdas and builds the CloudFormation templates; the bundled mock Lambda was also run locally.
 
 ## Behaving like Agave
 

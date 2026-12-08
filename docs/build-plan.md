@@ -38,6 +38,6 @@ Work top to bottom. Each milestone ends with something that runs. Tick a box onl
   `GET /ap-payments`, `/ap-payments/{id}`, `/ap-payments/{id}/line-items`.
   Done when: a seeded payment applied to two bills returns two line items with the right `ap_invoice_id` values.
 
-- [ ] **10. Proof and polish**
-  Newman runs the in-scope requests of Agave's collection in CI; OpenAPI spec generated from zod and served at `/docs`; README finished; deploy once, record a 2-minute demo, destroy.
-  Done when: CI is green on `main`; `/docs` renders; the demo video link is in the README.
+- [x] **10. Proof and polish**
+  Newman runs the in-scope requests of Agave's collection in CI; OpenAPI spec generated from zod and served at `/docs`; README finished. (A deployed demo and video were dropped: the AWS account available was blocked by an organization policy; `cdk synth` in CI shows the stacks build.)
+  Done when: CI is green on `main`; `/docs` renders.
